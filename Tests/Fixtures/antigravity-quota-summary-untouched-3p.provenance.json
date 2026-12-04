@@ -1,0 +1,9 @@
+{
+  "capturedAt": "2026-11-25T08:19:58Z",
+  "upstreamFetchedAt": "2026-11-25T08:17:55Z",
+  "capturedFrom": "Quota Finch's own agy child, caught by scratch/antigravity-argon-2026-10-16/catch-payload.py",
+  "forceRefresh": false,
+  "service": "exa.language_server_pb.LanguageServerService",
+  "method": "RetrieveUserQuotaSummary",
+  "note": "First payload whose untouched buckets omit resetTime: both 'Claude and GPT models' buckets at remainingFraction 1 have no resetTime key. The Argon group is gone and Argon is listed inside 'Gemini Models'. upstreamFetchedAt is inferred from gemini-5h, which is unused and dated: its resetTime is that time plus 5 h. Mark's screenshot of Antigravity's own Settings the same evening shows both 3p limits at 100% with no refresh text. The CSRF token was never recorded. Evidence: scratch/antigravity-3p-reset-2026-11-25/FINDINGS.md."
+}

@@ -1,0 +1,28 @@
+{
+  "origin": "sanitised-observed",
+  "capturedAt": "2026-08-26T12:31:00Z",
+  "endpoint": "GET https://chatgpt.com/backend-api/wham/usage",
+  "httpStatus": 200,
+  "contentType": "application/json",
+  "redactedFields": [
+    "user_id",
+    "account_id",
+    "email"
+  ],
+  "documentationCorrections": [
+    "1. Live auth.json contains top-level auth_mode; CodexBar sample doc omits it.",
+    "2. Live request requires Authorization: Bearer, ChatGPT-Account-Id, Accept: application/json, and User-Agent; docs are incomplete/inconsistent.",
+    "3. Live response contains root identity fields user_id, account_id, email; docs omit them.",
+    "4. Live rate_limit object contains status fields allowed and limit_reached; docs omit them.",
+    "5. Live windows contain relative reset_after_seconds; docs omit it.",
+    "6. Live credits.balance is a decimal JSON string (stand-in value '437.2857137500'); doc shows a number (150.0).",
+    "7. Live credits object contains overage_limit_reached, approx_local_messages, approx_cloud_messages; doc sample omits them.",
+    "8. Live response contains siblings code_review_rate_limit, additional_rate_limits, spend_control, rate_limit_reached_type, promo, rate_limit_reset_credits; docs omit them.",
+    "9. 8 days is a client refresh threshold, not token expiry (live access JWT lifetime is 10 days / 864,000s)."
+  ],
+  "extensionBoundary": {
+    "additional_rate_limits": "Observed null; [] is established policy-equivalent absence; non-empty array is unsupportedPayload; non-array is invalidPayload.",
+    "code_review_rate_limit": "Observed null; non-null is unsupportedPayload."
+  },
+  "notes": "Direct used orientation on 0-100 scale; exact Unix epoch reset_at; reset_after_seconds ignored; status flags allowed and limit_reached are non-gating. Money figures replaced with stand-ins on 1 Dec 2026 (going-public slice 1); digit counts and fractions kept."
+}

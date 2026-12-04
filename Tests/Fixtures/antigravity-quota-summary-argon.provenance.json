@@ -1,0 +1,9 @@
+{
+  "capturedAt": "2026-10-15T22:55:00Z",
+  "upstreamFetchedAt": "2026-10-15T22:54:36Z",
+  "capturedFrom": "Quota Finch's own agy child, caught by scratch/antigravity-argon-2026-10-16/catch-payload.py",
+  "forceRefresh": false,
+  "service": "exa.language_server_pb.LanguageServerService",
+  "method": "RetrieveUserQuotaSummary",
+  "note": "First payload with the Gemini 4 Argon group. capturedAt is approximate (about 08:55 Brisbane). upstreamFetchedAt is inferred: every unused window's resetTime is it plus the window length. The CSRF token was never recorded."
+}

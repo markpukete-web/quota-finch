@@ -1,0 +1,18 @@
+{
+  "five_hour": {
+    "utilization": 25.0,
+    "resets_at": "2026-10-10T02:00:00.819640+00:00"
+  },
+  "seven_day": {
+    "utilization": 42.0,
+    "resets_at": "2026-10-12T21:00:00.819657+00:00"
+  },
+  "iguana_necktie": {
+    "limit_dollars": 300,
+    "locked_reason": null,
+    "remaining_dollars": 233.33147400000001,
+    "resets_at": "2026-11-05T07:59:00+00:00",
+    "used_dollars": 66.668526,
+    "utilization": 22.222842
+  }
+}

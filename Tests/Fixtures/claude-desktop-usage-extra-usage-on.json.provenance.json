@@ -1,0 +1,12 @@
+{
+  "origin": "synthesised-observed",
+  "sources": [
+    "scratch/claude-desktop-capture-2026-10-10/capture-20261010T013436Z.json",
+    "scratch/claude-prepaid-credits-2026-10-12/FINDINGS.md"
+  ],
+  "capture_file": "scratch/claude-desktop-capture-2026-10-10/capture-20261010T013436Z.json",
+  "findings_file": "scratch/claude-prepaid-credits-2026-10-12/FINDINGS.md",
+  "observed_date": "2026-10-12",
+  "placeholders": {},
+  "notes": "Plain usage fixture with extra_usage block observed on 12 Oct 2026 (FINDINGS.md §2). Holds five_hour, seven_day and iguana_necktie from claude-desktop-usage-cloud-credit.json plus the 12-key extra_usage object with is_enabled true, monthly_limit 3500, used_credits 847.0, decimal_places 2, currency AUD, utilization 24.2. Money figures replaced with stand-ins on 1 Dec 2026 (going-public slice 1); digit counts and fractions kept."
+}

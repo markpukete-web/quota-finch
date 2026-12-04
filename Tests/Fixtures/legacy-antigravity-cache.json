@@ -1,0 +1,50 @@
+{
+  "pools" : [
+    {
+      "displayName" : "Gemini Models",
+      "pool" : "gemini"
+    },
+    {
+      "displayName" : "Claude and GPT models",
+      "pool" : "3p"
+    }
+  ],
+  "provider" : "antigravity",
+  "readAt" : "2026-08-28T04:59:10.239Z",
+  "source" : "antigravity.local.quota-summary",
+  "sourceDisplayName" : "Antigravity Language Server",
+  "windows" : [
+    {
+      "displayLabel" : "wk",
+      "id" : "antigravity.gemini-weekly",
+      "period" : "weekly",
+      "pool" : "gemini",
+      "resetsAt" : "2026-09-01T00:42:22.000Z",
+      "used" : 38.810230000000004
+    },
+    {
+      "displayLabel" : "5h",
+      "id" : "antigravity.gemini-5h",
+      "period" : "session",
+      "pool" : "gemini",
+      "resetsAt" : "2026-08-28T07:03:36.000Z",
+      "used" : 16.259579999999996
+    },
+    {
+      "displayLabel" : "wk",
+      "id" : "antigravity.3p-weekly",
+      "period" : "weekly",
+      "pool" : "3p",
+      "resetsAt" : "2026-09-04T04:54:08.000Z",
+      "used" : 0
+    },
+    {
+      "displayLabel" : "5h",
+      "id" : "antigravity.3p-5h",
+      "period" : "session",
+      "pool" : "3p",
+      "resetsAt" : "2026-08-28T09:54:08.000Z",
+      "used" : 0
+    }
+  ]
+}

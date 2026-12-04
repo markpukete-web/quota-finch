@@ -1,0 +1,10 @@
+{
+  "origin": "sanitised-observed",
+  "sources": [
+    "docs/superpowers/specs/2026-08-21-multi-provider-usage-bar-design.md §4",
+    "Sources/UsageBarCore/UsageFetcher.swift:171-196"
+  ],
+  "derivation": "Structure originally derived from design specification (§4) and legacy parser implementation (UsageFetcher.swift:171-196).",
+  "observed_date": "2026-08-22",
+  "notes": "Derivation: Fixture structure was originally derived from docs/superpowers/specs/2026-08-21-multi-provider-usage-bar-design.md §4 and Sources/UsageBarCore/UsageFetcher.swift:171-196. Observation: Confirmed against live /api/oauth/usage wire response on 2026-08-22. The raw 1619-byte authenticated response was NOT stored. Only supported fields (five_hour, seven_day) are retained; unknown and codenamed sibling keys (e.g. seven_day_opus, seven_day_sonnet, seven_day_cowork, nimbus_quill) are omitted. Utilization values are sanitised test values. Microsecond timestamp precision and +00:00 offset formatting are preserved from the live wire format. Note: A null five_hour window was NEVER OBSERVED in live responses; null-normalisation behaviour and tests are engineering policy inferred from sibling-key null conventions, not a captured null five_hour."
+}

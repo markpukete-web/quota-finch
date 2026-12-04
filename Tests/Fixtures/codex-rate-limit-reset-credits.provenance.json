@@ -1,0 +1,13 @@
+{
+  "origin": "sanitised-observed",
+  "capturedAt": "2026-10-08T12:46:22Z",
+  "endpoint": "GET https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
+  "httpStatus": 200,
+  "contentType": "application/json",
+  "redactedFields": [
+    "id",
+    "profile_image_url",
+    "profile_user_id"
+  ],
+  "notes": "Observed on 8 Oct 2026. Redacted fields replaced with placeholders of equal character length."
+}

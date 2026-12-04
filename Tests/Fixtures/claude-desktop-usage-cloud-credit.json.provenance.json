@@ -1,0 +1,12 @@
+{
+  "origin": "synthesised-observed",
+  "sources": [
+    "scratch/claude-desktop-capture-2026-10-10/capture-20261010T013436Z.json",
+    "scratch/claude-cloud-credit-2026-10-09/claude-app-limits-mark-2026-10-10.png"
+  ],
+  "capture_file": "scratch/claude-desktop-capture-2026-10-10/capture-20261010T013436Z.json",
+  "requested_at": "2026-10-10T01:34:37.198367Z",
+  "screenshot": "scratch/claude-cloud-credit-2026-10-09/claude-app-limits-mark-2026-10-10.png",
+  "observed_date": "2026-10-10",
+  "notes": "Synthesised from 10 Oct 2026 Desktop usage capture capture-20261010T013436Z.json (requested_at 2026-10-10T01:34:37.198367Z). Holds five_hour and seven_day windows with live utilization and resets_at, and iguana_necktie with the wire shape of the capture (stand-in values: limit_dollars 300, remaining_dollars 233.33147400000001, resets_at 2026-11-05T07:59:00+00:00, locked_reason null). Correlated with Claude app UI screenshot claude-app-limits-mark-2026-10-10.png. Money figures replaced with stand-ins on 1 Dec 2026 (going-public slice 1); digit counts and fractions kept."
+}

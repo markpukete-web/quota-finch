@@ -1,0 +1,17 @@
+{
+  "capturedAt": "2026-08-21T00:56:10Z",
+  "selectedPid": 48867,
+  "selectedPort": 49703,
+  "candidatePidCount": 1,
+  "candidatePortsForSelectedPid": [
+    49703,
+    49704
+  ],
+  "endpointsTried": [
+    "48867:49703"
+  ],
+  "ideVersion": "2.9.1",
+  "service": "exa.language_server_pb.LanguageServerService",
+  "method": "RetrieveUserQuotaSummary",
+  "note": "Values drift between captures; structure is the fixture's purpose."
+}

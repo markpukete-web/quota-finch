@@ -1,0 +1,15 @@
+{
+  "file": "antigravity-loopback-test-identity.p12",
+  "generatedAt": "2026-08-22T11:53:17Z",
+  "notBefore": "2026-08-22T11:53:17Z",
+  "notAfter": "2036-08-19T11:53:17Z",
+  "certSha256Fingerprint": "B8:9A:CC:E6:06:F5:9A:B4:3B:58:57:65:90:8F:77:66:6F:67:3C:EF:28:35:46:EA:38:03:40:80:97:B0:A5:22",
+  "p12Sha256": "fb456ef173cde2561da846bcc532e907809f0971aba5ee14b63bf940bd35b727",
+  "purpose": "Test-only self-signed TLS identity for native loopback test verification. Conveys no trust outside test execution.",
+  "subject": "/CN=127.0.0.1",
+  "subjectAltName": "IP:127.0.0.1",
+  "password": "antigravity-loopback-test-identity",
+  "publicFixedPasswordNote": "The password is intentionally fixed and public for deterministic test execution.",
+  "shippingNote": "This file is referenced only by unit and integration tests under Tests/ and is never copied into the application bundle.",
+  "generationCommand": "openssl req -x509 -newkey rsa:2048 -keyout /tmp/test-key.pem -out /tmp/test-cert.pem -days 3650 -nodes -subj \"/CN=127.0.0.1\" -addext \"subjectAltName=IP:127.0.0.1\" && openssl pkcs12 -export -out Tests/Fixtures/antigravity-loopback-test-identity.p12 -inkey /tmp/test-key.pem -in /tmp/test-cert.pem -passout pass:antigravity-loopback-test-identity && rm /tmp/test-key.pem /tmp/test-cert.pem"
+}

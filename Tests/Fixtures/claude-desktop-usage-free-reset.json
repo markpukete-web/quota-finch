@@ -1,0 +1,49 @@
+{
+  "five_hour": {
+    "utilization": 25.0,
+    "resets_at": "2026-10-10T02:00:00.819640+00:00"
+  },
+  "seven_day": {
+    "utilization": 42.0,
+    "resets_at": "2026-10-12T21:00:00.819657+00:00"
+  },
+  "iguana_necktie": {
+    "limit_dollars": 300,
+    "locked_reason": null,
+    "remaining_dollars": 233.33147400000001,
+    "resets_at": "2026-11-05T07:59:00+00:00",
+    "used_dollars": 66.668526,
+    "utilization": 22.222842
+  },
+  "cedar_ember": {
+    "at_limit": false,
+    "cooldown_until": null,
+    "eligible": true,
+    "event_props": {},
+    "exhausted": [],
+    "grants": [
+      {
+        "arm": null,
+        "blocking": [],
+        "clears": [],
+        "ends_at": "2026-10-22T16:00:00+00:00",
+        "gives_back_weekly": false,
+        "id": "grant_placeholder",
+        "label": "placeholder",
+        "paused": false,
+        "percent_used": {},
+        "resets_left": 1,
+        "resets_total": 1,
+        "starts_at": "2026-09-22T16:00:00+00:00",
+        "type": "full",
+        "unavailable_reason": null,
+        "usable_now": true,
+        "use_requires_limit": false
+      }
+    ],
+    "ineligible_reason": null,
+    "next_grant_id": "grant_placeholder",
+    "paused_held": false,
+    "weekly_resets_at": "2026-10-12T21:00:00+00:00"
+  }
+}

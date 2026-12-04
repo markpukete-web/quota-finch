@@ -1,0 +1,64 @@
+{
+  "user_id": "usr_synthetic_test_user_0001",
+  "account_id": "acc_synthetic_test_account_0001",
+  "email": "synthetic-codex-user@usagebar.test.invalid",
+  "plan_type": "plus",
+  "rate_limit": {
+    "allowed": true,
+    "limit_reached": false,
+    "primary_window": {
+      "used_percent": 74,
+      "limit_window_seconds": 18000,
+      "reset_after_seconds": 14907,
+      "reset_at": 1787762376
+    },
+    "secondary_window": {
+      "used_percent": 13,
+      "limit_window_seconds": 604800,
+      "reset_after_seconds": 524459,
+      "reset_at": 1788271928
+    }
+  },
+  "code_review_rate_limit": null,
+  "additional_rate_limits": [
+    {
+      "limit_name": "gpt-reserve",
+      "metered_feature": "base_model_inference",
+      "rate_limit": {
+        "allowed": true,
+        "limit_reached": false,
+        "primary_window": {
+          "limit_window_seconds": 604800,
+          "reset_after_seconds": 604800,
+          "reset_at": 1788919925,
+          "used_percent": 0
+        },
+        "secondary_window": null
+      }
+    }
+  ],
+  "credits": {
+    "has_credits": true,
+    "unlimited": false,
+    "overage_limit_reached": false,
+    "balance": "437.2857137500",
+    "approx_local_messages": [
+      140,
+      730
+    ],
+    "approx_cloud_messages": [
+      22,
+      140
+    ]
+  },
+  "spend_control": {
+    "reached": false,
+    "individual_limit": null
+  },
+  "rate_limit_reached_type": null,
+  "promo": null,
+  "rate_limit_reset_credits": {
+    "available_count": 1,
+    "applicable_available_count": 0
+  }
+}

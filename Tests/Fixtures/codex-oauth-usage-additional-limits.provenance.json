@@ -1,0 +1,24 @@
+{
+  "origin": "sanitised-live-captured",
+  "capturedAt": "2026-09-02T07:23:00Z",
+  "endpoint": "GET https://chatgpt.com/backend-api/wham/usage",
+  "httpStatus": 200,
+  "contentType": "application/json",
+  "redactedFields": [
+    "user_id",
+    "account_id",
+    "email"
+  ],
+  "documentationCorrections": [
+    "1. Live OpenAI usage response introduced additional_rate_limits with base-model inference rate limit bucket on 2026-09-02.",
+    "2. Live capture on 2026-09-02 observes exact bucket shape: limit_name ('gpt-reserve'), metered_feature ('base_model_inference'), rate_limit containing allowed (true), limit_reached (false), primary_window (604,800s, 7d reset_at), and secondary_window (explicit null).",
+    "3. primary_window is the OBSERVED slot in the live capture. Acceptance of secondary_window is DEFENSIVE and unobserved in live responses.",
+    "4. rate_limit status flags (allowed, limit_reached) are observational status flags and non-gating for decode, but are strictly allow-listed in rate_limit.",
+    "5. reset_after_seconds is observed beside reset_at; reset_at is the sole absolute authority and reset_after_seconds is ignored."
+  ],
+  "extensionBoundary": {
+    "additional_rate_limits": "Non-empty array with exactly 1 known base-model-inference bucket (metered_feature matching 'base_model_inference' or 'base-model-inference') is decoded into pool codex.base-model-inference and window codex.base-model-inference.weekly (tolerant to primary_window or secondary_window slot, strictly allow-listing rate_limit keys and window keys); absent, null, or [] decode the 2 base windows and 1 pool; any unknown bucket, extra bucket, or unrecognised key fails closed as unsupportedPayload; non-array fails as invalidPayload.",
+    "code_review_rate_limit": "Observed null; non-null is unsupportedPayload."
+  },
+  "notes": "Direct used orientation on 0-100 scale; exact Unix epoch reset_at; reset_after_seconds ignored; status flags allowed and limit_reached are non-gating."
+}

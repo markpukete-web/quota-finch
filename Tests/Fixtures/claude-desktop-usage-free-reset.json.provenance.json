@@ -1,0 +1,23 @@
+{
+  "origin": "synthesised-observed",
+  "sources": [
+    "scratch/claude-desktop-capture-2026-10-10/capture-20261010T013436Z.json",
+    "scratch/claude-cloud-credit-2026-10-09/claude-app-limits-mark-2026-10-10.png",
+    "scratch/claude-free-reset-2026-10-10/FINDINGS.md"
+  ],
+  "capture_file": "scratch/claude-desktop-capture-2026-10-10/capture-20261010T013436Z.json",
+  "findings_file": "scratch/claude-free-reset-2026-10-10/FINDINGS.md",
+  "requested_at": "2026-10-10T01:34:37.198367Z",
+  "screenshot": "scratch/claude-cloud-credit-2026-10-09/claude-app-limits-mark-2026-10-10.png",
+  "observed_date": "2026-10-10",
+  "placeholders": {
+    "grant_id": "grant_placeholder",
+    "next_grant_id": "grant_placeholder",
+    "label": "placeholder",
+    "event_props": {},
+    "percent_used": {},
+    "blocking": [],
+    "clears": []
+  },
+  "notes": "Synthesised from 10 Oct 2026 Desktop usage capture and Claude Desktop cache inspection documented in scratch/claude-free-reset-2026-10-10/FINDINGS.md §1. Holds five_hour, seven_day, and iguana_necktie as in claude-desktop-usage-cloud-credit.json, plus cedar_ember with all 10 block keys and 1 grant with all 16 keys. Unread fields hold placeholders: 'grant_placeholder' for id and next_grant_id, 'placeholder' for label, {} for event_props and percent_used, and [] for blocking and clears."
+}

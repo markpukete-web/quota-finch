@@ -1,0 +1,56 @@
+{
+  "capturedAt" : "2026-09-06T13:00:04.631Z",
+  "contentType" : "application\/json",
+  "endpoint" : "GET https:\/\/chatgpt.com\/backend-api\/wham\/usage",
+  "fixtureByteCount" : 1325,
+  "fixtureSHA256" : "b923d552113fbe8e0e251dfe2506a46f7e34b2e6b828760c6e4095e69e5ed6d7",
+  "httpStatus" : 200,
+  "limitations" : [
+    "Billing values such as plan_type are omitted.",
+    "JSONSerialization normalizes numeric lexemes and duplicate-key spellings.",
+    "Output failure leaves any newly opened files owner-only; no failed pair is accepted as capture evidence.",
+    "Unknown fields are represented only by fixed scope\/type counts; their key names and values are omitted."
+  ],
+  "rawDecoderCategory" : "multiple-additional-buckets",
+  "reportedFailureReproduced" : true,
+  "sanitizedDecoderCategory" : "multiple-additional-buckets",
+  "sanitizer" : "positive-projection-v1",
+  "structuralSummary" : {
+    "additionalArrayCount" : 2,
+    "additionalElementShapes" : [
+      "object",
+      "object"
+    ],
+    "additionalWindowSlots" : [
+      {
+        "primary_window" : "object",
+        "secondary_window" : "object"
+      },
+      {
+        "primary_window" : "object",
+        "secondary_window" : "null"
+      }
+    ],
+    "baseWindowSlots" : {
+      "primary_window" : "object",
+      "secondary_window" : "null"
+    },
+    "omittedIdentityFieldCount" : 3,
+    "omittedUnknownFieldTypeCounts" : {
+      "additional_rate_limit_entry" : {
+        "null" : 1,
+        "string" : 1
+      },
+      "root" : {
+        "null" : 2,
+        "object" : 4,
+        "string" : 1
+      }
+    },
+    "rootFields" : {
+      "additional_rate_limits" : "array",
+      "code_review_rate_limit" : "null",
+      "rate_limit" : "object"
+    }
+  }
+}
