@@ -1,10 +1,14 @@
 import Foundation
 
 public enum Eligibility {
+    /// How long a reading counts. The menu bar icon times its next change from this, so the card and the icon
+    /// stop counting a reading at the same moment (icon attention plan, 12 Dec 2026).
+    public static let maxStaleness: TimeInterval = 1800
+
     public static func isSnapshotCurrent(
         readAt: Date,
         now: Date,
-        maxStaleness: TimeInterval = 1800
+        maxStaleness: TimeInterval = Eligibility.maxStaleness
     ) -> Bool {
         guard readAt <= now else { return false }
         guard now.timeIntervalSince(readAt) < maxStaleness else { return false }
@@ -15,7 +19,7 @@ public enum Eligibility {
         window: UsageWindow,
         snapshotReadAt: Date,
         now: Date,
-        maxStaleness: TimeInterval = 1800
+        maxStaleness: TimeInterval = Eligibility.maxStaleness
     ) -> Bool {
         guard isSnapshotCurrent(readAt: snapshotReadAt, now: now, maxStaleness: maxStaleness) else { return false }
         // An untouched window has no reset to pass, so only staleness withdraws it.

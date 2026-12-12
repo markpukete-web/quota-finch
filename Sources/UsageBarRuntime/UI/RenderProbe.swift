@@ -34,8 +34,20 @@ public enum RenderProbe {
             ("icon_finch_template-light-1x.png", lightAppearance, 1.0, lightMenuGround),
             ("icon_finch_template-light-2x.png", lightAppearance, 2.0, lightMenuGround)
         ]
-        for (filename, app, scale, ground) in iconScenarios {
-            if let pngData = renderFinchMenuIconToPNG(appearance: app, scaleFactor: scale, groundColor: ground) {
+        // The icon attention states (plan 2026-12-12, Task 5), drawn beside the plain finch at each appearance and scale.
+        var attentionScenarios: [(String, NSAppearance, CGFloat, NSColor, IconRenderer.Badge?, Bool)] = []
+        for (state, badge, dimmed) in [("low", IconRenderer.Badge.low, false), ("exhausted", .exhausted, false), ("dimmed", nil, true)] {
+            for (appearanceName, app, ground) in [("dark", darkAppearance, darkMenuGround), ("light", lightAppearance, lightMenuGround)] {
+                for scale in [1.0, 2.0] as [CGFloat] {
+                    attentionScenarios.append(("icon_attention_\(state)-\(appearanceName)-\(Int(scale))x.png", app, scale, ground, badge, dimmed))
+                }
+            }
+        }
+        let allIconScenarios = iconScenarios.map { ($0.0, $0.1, $0.2, $0.3, IconRenderer.Badge?.none, false) } + attentionScenarios
+        for (filename, app, scale, ground, badge, dimmed) in allIconScenarios {
+            if let pngData = renderFinchMenuIconToPNG(
+                appearance: app, scaleFactor: scale, groundColor: ground, badge: badge, dimmed: dimmed
+            ) {
                 let fileURL = targetURL.appendingPathComponent(filename)
                 do {
                     try pngData.write(to: fileURL)
@@ -237,7 +249,9 @@ public enum RenderProbe {
     public static func renderFinchMenuIconToPNG(
         appearance: NSAppearance = NSAppearance(named: .darkAqua)!,
         scaleFactor: CGFloat = 1.0,
-        groundColor: NSColor? = nil
+        groundColor: NSColor? = nil,
+        badge: IconRenderer.Badge? = nil,
+        dimmed: Bool = false
     ) -> Data? {
         let isDark = (appearance.bestMatch(from: [.darkAqua, .aqua]) ?? .darkAqua) == .darkAqua
         let resolvedGround = groundColor ?? (isDark
@@ -270,8 +284,13 @@ public enum RenderProbe {
             resolvedGround.setFill()
             NSBezierPath(rect: NSRect(origin: .zero, size: logicalSize)).fill()
 
-            let tintColor: NSColor = isDark ? .white : .black
+            // A flat render cannot show the bar's own dimming (`appearsDisabled`). The real-bar probe on 12 Dec 2026
+            // found it the same as the template drawn at 35% ink, so the dimmed render draws that.
+            let tintColor: NSColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(dimmed ? 0.35 : 1)
             IconRenderer.drawFinch(in: NSRect(origin: .zero, size: logicalSize), color: tintColor)
+            if let badge {
+                IconRenderer.badgeImage(badge).draw(in: NSRect(origin: .zero, size: logicalSize))
+            }
         }
 
         NSGraphicsContext.restoreGraphicsState()
@@ -589,6 +608,94 @@ public enum RenderProbe {
                 lineTotal + line.segments.reduce(0) { $0 + $1.count }
             }
         }
+    }
+
+    // MARK: - Status item probe (icon attention plan 2026-12-12, Task 4b)
+
+    /// Puts one real `CoordinatorStatusItem` per state on the system menu bar, prints each button's frame on screen
+    /// and where its badge sits, opens the last item's popover halfway through so its highlighted button can be
+    /// captured, and quits after `seconds`. It reads nothing: observation and the timer are off, and the closed
+    /// automatic-read gate refuses the poll that opening the popover asks for, so no reader is called (Codex stage
+    /// review C5).
+    @MainActor
+    public static func runStatusItemProbe(seconds: Double, states: [String]) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let now = Date()
+        var items: [(String, CoordinatorStatusItem)] = []
+        for name in states {
+            let registry = makeRegistry(pinned: [.claude], onlyPinnedReaders: true)
+            let coordinator = try! UsageCoordinator(
+                registry: registry,
+                stateStore: InMemoryProviderStateStore(),
+                snapshotStore: InMemoryProviderSnapshotStore(),
+                wallClock: SystemWallClock(),
+                sleeper: SystemSleeper(),
+                diagnostics: RecordingDiagnostics(),
+                automaticReadsAllowed: { false }
+            )
+            let item = CoordinatorStatusItem(
+                coordinator: coordinator,
+                registry: registry,
+                notificationCenter: NotificationCenter(),
+                appNotificationCenter: NotificationCenter(),
+                createStatusItem: true,
+                startTimer: false,
+                startObservation: false
+            )
+            item.updateUI(states: [.claude: statusItemProbeState(name, now: now)])
+            items.append((name, item))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            for (name, item) in items {
+                guard let button = item.statusItem?.button, let window = button.window else { continue }
+                let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
+                let label = button.accessibilityLabel() ?? ""
+                print("\(name): button x=\(Int(frame.minX)) y=\(Int(frame.minY)) w=\(Int(frame.width)) h=\(Int(frame.height)) "
+                      + "badge centre x=\(String(format: "%.1f", frame.midX + 5.3)) dimmed=\(button.appearsDisabled) label=\(label)")
+            }
+            fflush(stdout)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds / 2) {
+            guard let (name, item) = items.last, let button = item.statusItem?.button else {
+                print("no button to click")
+                fflush(stdout)
+                return
+            }
+            button.performClick(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                print("clicked \(name): popover shown=\(item.popover?.isShown ?? false)")
+                fflush(stdout)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            withExtendedLifetime(items) { NSApp.terminate(nil) }
+        }
+        app.run()
+    }
+
+    private static func statusItemProbeState(_ name: String, now: Date) -> ProviderState {
+        let descriptor = ClaudeUsageReader.defaultDescriptor
+        let pool = descriptor.presentation.corePool!
+        let used: Double = ["low": 90, "exhausted": 100][name] ?? 40
+        let window = UsageWindow(
+            id: try! WindowID(validating: "claude.five-hour"),
+            pool: pool,
+            period: .session,
+            displayLabel: "5h",
+            used: try! Percentage(used: used),
+            resetsAt: now.addingTimeInterval(3_600)
+        )
+        let snapshot = ProviderSnapshot(
+            provider: .claude,
+            reading: ProviderReading(windows: [window], pools: [QuotaPoolInfo(pool: pool, displayName: "Claude subscription")]),
+            source: descriptor.source,
+            sourceDisplayName: descriptor.sourceDisplayName,
+            readAt: now.addingTimeInterval(-60)
+        )
+        var state = ProviderState(lastGood: snapshot, status: .live)
+        if name == "dimmed" { state.lastGood = nil }
+        return state
     }
 
     // MARK: - Interactive Probe

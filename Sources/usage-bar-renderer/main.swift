@@ -19,6 +19,12 @@ case .interactiveProbe:
     }
     exit(0)
 
+case .statusItemProbe(let seconds, let states):
+    MainActor.assumeIsolated {
+        RenderProbe.runStatusItemProbe(seconds: seconds, states: states)
+    }
+    exit(0)
+
 case .refuse(let message, let code):
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(code)

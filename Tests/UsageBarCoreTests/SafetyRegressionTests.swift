@@ -315,6 +315,21 @@ final class SafetyRegressionTests: XCTestCase {
             Launch.decide(arguments: ["claude-usage-bar", "--interactive-probe"]),
             .interactiveProbe
         )
+        XCTAssertEqual(
+            Launch.decide(arguments: ["claude-usage-bar", "--status-item-probe", "20", "low,dimmed"]),
+            .statusItemProbe(seconds: 20, states: ["low", "dimmed"])
+        )
+        let badProbeArguments = [
+            ["--status-item-probe", "20"], ["--status-item-probe", "20", "badge"], ["--status-item-probe", "3", "low"],
+            ["--status-item-probe", "600", "low"], ["--status-item-probe", "x", "low"],
+            ["--status-item-probe", "20", "low,,dimmed"], ["--status-item-probe", "20", "low", "--unknown"],
+            ["--unknown", "--status-item-probe", "20", "low"],
+        ]
+        for bad in badProbeArguments {
+            guard case .refuse = Launch.decide(arguments: ["claude-usage-bar"] + bad) else {
+                return XCTFail("--status-item-probe \(bad) must be refused")
+            }
+        }
         guard case .refuse = Launch.decide(arguments: ["claude-usage-bar", "--interactive-probe", "extra"]) else {
             return XCTFail("--interactive-probe with extra arguments must be refused")
         }

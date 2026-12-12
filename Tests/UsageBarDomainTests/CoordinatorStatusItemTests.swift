@@ -450,7 +450,9 @@ final class CoordinatorStatusItemTests: XCTestCase {
         XCTAssertNil(statusItem.currentHeadline, "Stale headline must be suppressed on timer tick")
         XCTAssertTrue(statusItem.eligibleWindows(for: .claude).isEmpty, "Stale popover windows must be suppressed")
         XCTAssertEqual(statusItem.currentTitle, "")
-        XCTAssertEqual(statusItem.currentAccessibility, "Quota Finch — open usage")
+        // Since the icon attention slice (12 Dec 2026) a provider that has read before and has no current reading dims
+        // the finch, and the label says so.
+        XCTAssertEqual(statusItem.currentAccessibility, "Quota Finch — no current reading for Claude — open usage")
     }
 
     func testIdleRollingWindowDisplaysAvailableWithoutCountdownOrAbsoluteReset() throws {
@@ -935,7 +937,8 @@ final class CoordinatorStatusItemTests: XCTestCase {
         statusItem.updateUI(states: staleStates)
         XCTAssertNil(statusItem.currentHeadline, "Stale reading must not produce headline")
         XCTAssertEqual(statusItem.currentTitle, "")
-        XCTAssertEqual(statusItem.currentAccessibility, "Quota Finch — open usage")
+        // A stale reading dims the finch since the icon attention slice (12 Dec 2026).
+        XCTAssertEqual(statusItem.currentAccessibility, "Quota Finch — no current reading for Claude — open usage")
 
         // 2. Reset time has already passed
         let expiredReading = ProviderReading(

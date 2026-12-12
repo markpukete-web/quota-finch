@@ -194,17 +194,17 @@ final class ProviderSwitchingTests: XCTestCase {
         return (coordinator, await makeStatusItem(coordinator))
     }
 
-    private func reading(resetsIn: TimeInterval = 3600) throws -> ProviderReading {
+    private func reading(resetsIn: TimeInterval = 3600, used: Double = 40) throws -> ProviderReading {
         ProviderReading(
             windows: [UsageWindow(id: try WindowID(validating: "w1"), pool: CodexUsageDecoder.subscriptionPoolID,
-                                  period: .session, displayLabel: "5h", used: try Percentage(used: 40),
+                                  period: .session, displayLabel: "5h", used: try Percentage(used: used),
                                   resetsAt: wallClock.now.addingTimeInterval(resetsIn))],
             pools: [QuotaPoolInfo(pool: CodexUsageDecoder.subscriptionPoolID, displayName: "Codex")]
         )
     }
 
-    private func codexSnapshot(readAt: Date) throws -> ProviderSnapshot {
-        ProviderSnapshot(provider: .codex, reading: try reading(), source: codexDescriptor.source,
+    private func codexSnapshot(readAt: Date, used: Double = 40) throws -> ProviderSnapshot {
+        ProviderSnapshot(provider: .codex, reading: try reading(used: used), source: codexDescriptor.source,
                          sourceDisplayName: codexDescriptor.sourceDisplayName, readAt: readAt)
     }
 
@@ -614,6 +614,50 @@ final class ProviderSwitchingTests: XCTestCase {
         states[.codex] = ProviderState(lastGood: try codexSnapshot(readAt: wallClock.now), status: .live)
         item.updateUI(states: states)
         XCTAssertFalse(try XCTUnwrap(codexRow(item)).eligibleWindows.isEmpty, "a reading after the On commit shows")
+    }
+
+    // MARK: - The menu bar icon follows the switch (icon attention plan 2026-12-12, tests 3.4 and 3.5)
+
+    func testIconFollowsTheSwitchMask() async throws {
+        let (_, item) = try await makeRig()
+        let codexOut = [MenuBarAttentionLimit(provider: .codex, poolName: nil, period: .session)]
+        var states = item.currentStates
+        states[.codex] = ProviderState(lastGood: try codexSnapshot(readAt: wallClock.now, used: 100), status: .live)
+        item.updateUI(states: states)
+        XCTAssertEqual(item.attention, .exhausted(codexOut), "precondition: Codex is used up")
+
+        item.setProvider(.codex, on: false)
+        await drain(item)
+        wallClock.advance(by: 60)
+        item.setProvider(.codex, on: true)
+        states[.codex] = ProviderState(lastGood: try codexSnapshot(readAt: wallClock.now, used: 100), status: .live)
+        item.updateUI(states: states)
+        XCTAssertEqual(item.attention, .dimmed(missing: [.codex]), "a fresh observation while the On is pending")
+
+        await drain(item)
+        if let read = item.latestEnableRead { await read.value }
+        // The commit took the wall clock, which has not moved since the click.
+        states[.codex] = ProviderState(lastGood: try codexSnapshot(readAt: wallClock.now, used: 100), status: .live)
+        item.updateUI(states: states)
+        XCTAssertEqual(item.attention, .dimmed(missing: [.codex]), "a reading at the commit time is masked")
+
+        wallClock.advance(by: 1)
+        states[.codex] = ProviderState(lastGood: try codexSnapshot(readAt: wallClock.now, used: 100), status: .live)
+        item.updateUI(states: states)
+        XCTAssertEqual(item.attention, .exhausted(codexOut), "a reading a second after the commit counts")
+    }
+
+    func testSwitchingOffAFailedProviderClearsTheDimming() async throws {
+        let (_, item) = try await makeRig()
+        var states = item.currentStates
+        states[.codex] = ProviderState(lastGood: try codexSnapshot(readAt: wallClock.now), status: .failed("boom"))
+        item.updateUI(states: states)
+        XCTAssertEqual(item.attention, .dimmed(missing: [.codex]), "precondition: a failed provider dims the finch")
+
+        item.setProvider(.codex, on: false)
+        XCTAssertEqual(item.attention, .plain, "at once after the click")
+        await drain(item)
+        XCTAssertEqual(item.attention, .plain, "after the switch committed")
     }
 
     func testOldFlightCompletingAfterOnClickShowsNothing() async throws {

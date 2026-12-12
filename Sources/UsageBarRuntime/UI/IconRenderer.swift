@@ -17,6 +17,39 @@ public enum IconRenderer {
         return image
     }
 
+    /// Which badge the menu bar finch carries. The rule that picks one is `MenuBarAttention`.
+    public enum Badge: Sendable {
+        case low
+        case exhausted
+    }
+
+    /// Where the badge sits in the 18 pt menu bar box, y up. Top right is the one corner that leaves Quill A whole
+    /// (Mark, 12 Dec 2026): the glyph has no ink within 4.6 pt of this centre, so the badge needs no cut-out in the
+    /// finch, and the button keeps today's template image (`IconRendererTests`, 12 Dec 2026). Placed on the real bar
+    /// on 12 Dec 2026 (`scratch/icon-attention-2026-12-12/DRAWING-PROBE.md`).
+    static let badgeCentre = NSPoint(x: 14.3, y: 13.7)
+    static let badgeClearRadius: CGFloat = 4.6
+    static let badgeDiameter: CGFloat = 7.4
+
+    /// The badge alone, in colour, in an 18 pt box the same as the finch's, so a view that centres it over the button
+    /// puts it in its place over the finch. Not a template: the bar would tint it.
+    public static func badgeImage(_ badge: Badge) -> NSImage {
+        let exhausted = badge == .exhausted
+        let configuration = NSImage.SymbolConfiguration(pointSize: badgeDiameter, weight: .bold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.white, exhausted ? .systemRed : .systemOrange]))
+        let symbol = NSImage(
+            systemSymbolName: exhausted ? "xmark.circle.fill" : "exclamationmark.circle.fill",
+            accessibilityDescription: nil
+        )?.withSymbolConfiguration(configuration)
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            let half = badgeDiameter / 2
+            symbol?.draw(in: NSRect(x: badgeCentre.x - half, y: badgeCentre.y - half, width: badgeDiameter, height: badgeDiameter))
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
     /// Draws the shared finch vector silhouette into the given rectangle with the specified color.
     public static func drawFinch(in rect: NSRect, color: NSColor? = nil) {
         let path = finchPath(in: rect)

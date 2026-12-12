@@ -276,6 +276,7 @@ public final class CoordinatorStatusItem: ObservableObject {
     private var appearanceObserver: WakeObserverBox?
     private var distributedAppearanceObserver: WakeObserverBox?
     private var popoverCloseObserver: WakeObserverBox?
+    private var clockChangeObserver: WakeObserverBox?
     private var outsideMouseDownMonitor: MouseDownMonitorBox?
     private let mouseDownMonitor: any GlobalMouseDownMonitoring
     private var pathMonitor: NWPathMonitor?
@@ -311,6 +312,13 @@ public final class CoordinatorStatusItem: ObservableObject {
     /// centre that `notificationCenter` observes for wake and appearance. Tests inject their own.
     private let appNotificationCenter: NotificationCenter
     public private(set) var scheduledDelays: [TimeInterval] = []
+    /// What the menu bar finch shows (`MenuBarAttention`). No view reads it, so it is not `@Published`.
+    private(set) var attention: MenuBarAttention = .plain
+    /// How many times `refreshAttention()` has run, and the task that waits for the icon's next change. Tests read
+    /// both to see a deadline fire, and a replaced one not fire (plan 2026-12-12, tests 3.6 and 3.7).
+    private(set) var attentionRefreshCount = 0
+    private(set) var attentionDeadlineTask: Task<Void, Never>?
+    private(set) var attentionBadgeView: NSImageView?
     /// The popover's choices, in the selector's order.
     public enum PopoverView: String, CaseIterable, Sendable {
         case quota, tokens, history
@@ -523,6 +531,7 @@ public final class CoordinatorStatusItem: ObservableObject {
         }
         startObservingAppearance()
         startObservingPopoverClose()
+        startObservingClockChange()
         if startObservation {
             startObservingNetwork()
         }
@@ -596,6 +605,8 @@ public final class CoordinatorStatusItem: ObservableObject {
         if let userDefaults { ProviderSelectionSetting.write(providerSelection, to: userDefaults) }
         popoverHistory.setInputs(historyInputs())
         windowHistory.setInputs(historyInputs())
+        // The icon's label lists providers in this order.
+        refreshAttention()
     }
 
     /// Awaits the tail of the switch chain, including clicks queued while it waits. It does not await an
@@ -707,6 +718,8 @@ public final class CoordinatorStatusItem: ObservableObject {
         appearanceObserver?.remove()
         distributedAppearanceObserver?.remove()
         popoverCloseObserver?.remove()
+        clockChangeObserver?.remove()
+        attentionDeadlineTask?.cancel()
         outsideMouseDownMonitor?.stop()
         for (_, recovery) in pendingRecoveries {
             recovery.workTask?.cancel()
@@ -749,6 +762,13 @@ public final class CoordinatorStatusItem: ObservableObject {
             button.target = self
             button.action = #selector(statusItemClicked)
             button.setAccessibilityLabel(currentAccessibility)
+            let badge = AttentionBadgeView(frame: button.bounds)
+            badge.autoresizingMask = [.width, .height]
+            badge.imageScaling = .scaleNone
+            badge.imageAlignment = .alignCenter
+            badge.isHidden = true
+            button.addSubview(badge)
+            attentionBadgeView = badge
         }
         self.statusItem = item
     }
@@ -782,6 +802,9 @@ public final class CoordinatorStatusItem: ObservableObject {
             // the 2026-09-06 Wi-Fi recovery behavior.
             systemSleepState?.systemDidWake()
             Task { @MainActor [weak self] in
+                // The icon first, from what is in memory. A deadline that passed in sleep may not have fired yet, and
+                // a recovery read that is not admitted publishes nothing (Codex plan re-check N1, 12 Dec 2026).
+                self?.refreshAttention()
                 // Wake queues recovery reads, stopping on success. Transport failures retry at growing gaps
                 // [30, 60, 120]s without counting against failure ramp (3 Oct 2026, wake retry plan).
                 // Non-transport failures retain the two-read budget. Wi-Fi is not routable for a few seconds
@@ -1783,6 +1806,105 @@ public final class CoordinatorStatusItem: ObservableObject {
         togglePopover()
     }
 
+    /// Sets the icon, its label and its next deadline from `currentStates`, and nothing else. It never calls
+    /// `updateUI`, schedules the poll timer, reloads a loader or starts a read: `updateUI` re-arms the poll timer, so
+    /// calling it here could bring a read forward (Codex plan review A4, 12 Dec 2026).
+    private func refreshAttention() {
+        let now = clock.now
+        let active = activeProviderIDs()
+        var corePools: [ProviderID: QuotaPool] = [:]
+        for provider in active { corePools[provider] = corePool(for: provider) }
+        let shown = MenuBarAttention.evaluate(states: currentStates, active: active, corePools: corePools, now: now)
+        attention = shown
+        attentionRefreshCount += 1
+        currentAccessibility = Self.attentionLabel(shown, name: providerDisplayName)
+
+        var badge: IconRenderer.Badge?
+        var dimmed = false
+        switch shown {
+        case .exhausted: badge = .exhausted
+        case .low: badge = .low
+        case .dimmed: dimmed = true
+        case .plain: break
+        }
+        if let button = statusItem?.button {
+            button.image = currentBarImage
+            button.imagePosition = .imageOnly
+            button.title = ""
+            // The bar's own dimming, which matched the template drawn at 35% ink on the real bar and keeps the
+            // button clickable (`scratch/icon-attention-2026-12-12/DRAWING-PROBE.md`).
+            button.appearsDisabled = dimmed
+            button.setAccessibilityLabel(currentAccessibility)
+        }
+        attentionBadgeView?.image = badge.map(IconRenderer.badgeImage)
+        attentionBadgeView?.isHidden = badge == nil
+
+        scheduleAttentionDeadline(
+            MenuBarAttention.nextChange(states: currentStates, active: active, corePools: corePools, now: now)
+        )
+    }
+
+    private func scheduleAttentionDeadline(_ deadline: Date?) {
+        attentionDeadlineTask?.cancel()
+        attentionDeadlineTask = nil
+        guard let deadline else { return }
+        let clock = self.clock
+        let sleeper = self.sleeper
+        attentionDeadlineTask = Task { [weak self, clock, sleeper] in
+            // The time left is read when the task first runs, not when it was made: a busy main actor would otherwise
+            // add its delay to the sleep (Codex stage review C2, 12 Dec 2026). At most a day, as the recovery timer
+            // bounds its sleep. The refresh then times the next change again.
+            let remaining = min(max(deadline.timeIntervalSince(clock.now), 0), 86_400)
+            do {
+                try await sleeper.sleep(for: .seconds(remaining))
+            } catch {
+                // `SystemSleeper` throws only when a newer refresh cancels the task. Another sleeper's failure leaves
+                // the icon as it is until the next refresh, which a read, a wake or a clock change brings.
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.refreshAttention()
+        }
+    }
+
+    /// A wall-clock jump changes which readings count without any time passing (Codex plan review A3, 12 Dec 2026).
+    private func startObservingClockChange() {
+        let token = appNotificationCenter.addObserver(
+            forName: .NSSystemClockDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshAttention()
+            }
+        }
+        clockChangeObserver = WakeObserverBox(center: appNotificationCenter, token: token)
+    }
+
+    /// The menu bar item's VoiceOver label. Each limit names its period, because a used-up week and a used-up 5-hour
+    /// window recover at very different times (Codex plan re-check N2, 12 Dec 2026).
+    nonisolated static func attentionLabel(_ attention: MenuBarAttention, name: (ProviderID) -> String) -> String {
+        func list(_ items: [String]) -> String {
+            guard items.count > 1 else { return items.first ?? "" }
+            return items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
+        }
+        func limit(_ limit: MenuBarAttentionLimit) -> String {
+            [name(limit.provider), limit.poolName, limit.period == .session ? "5-hour" : "weekly", "limit"]
+                .compactMap { $0 }
+                .joined(separator: " ")
+        }
+        switch attention {
+        case .plain:
+            return "Quota Finch — open usage"
+        case .exhausted(let limits):
+            return "Quota Finch — \(list(limits.map(limit))) used up — open usage"
+        case .low(let limits):
+            return "Quota Finch — \(list(limits.map(limit))) low — open usage"
+        case .dimmed(let missing):
+            return "Quota Finch — no current reading for \(list(missing.map(name))) — open usage"
+        }
+    }
+
     public func updateUI(states incoming: [ProviderID: ProviderState]) {
         // The single place coordinator state enters the model, so the one mask here covers every view and a
         // late observation from before an off stretch. Setting nil keeps `lastSuccess` for Settings.
@@ -1819,14 +1941,7 @@ public final class CoordinatorStatusItem: ObservableObject {
         self.currentHeadline = headline
 
         self.currentTitle = ""
-        self.currentAccessibility = "Quota Finch — open usage"
-
-        if let button = statusItem?.button {
-            button.image = currentBarImage
-            button.imagePosition = .imageOnly
-            button.title = ""
-            button.setAccessibilityLabel(currentAccessibility)
-        }
+        refreshAttention()
 
         // Prune transient expansion state:
         // On each successful snapshot, intersect with that snapshot's accepted pool IDs;
@@ -2079,12 +2194,7 @@ public final class CoordinatorStatusItem: ObservableObject {
                             let poolEligibleWins = eligible.filter { $0.pool == p }
                             guard !poolEligibleWins.isEmpty else { continue }
 
-                            let secDisplayName: String
-                            if provider == .antigravity && p.rawValue == "3p" {
-                                secDisplayName = "Claude / GPT models"
-                            } else {
-                                secDisplayName = poolInfo.displayName
-                            }
+                            let secDisplayName = CoordinatorStatusItem.sidePoolDisplayName(provider: provider, info: poolInfo)
 
                             let highestUsed = poolEligibleWins.map(\.used.used).max() ?? 0
                             let badge = UsageColorBand.severityBadgeText(for: highestUsed)
@@ -2264,6 +2374,15 @@ public final class CoordinatorStatusItem: ObservableObject {
         case .weekly:
             return "Week"
         }
+    }
+
+    /// The name the card gives a pool outside the provider's core pool. The menu bar icon's label names a limit with
+    /// it too, so the label and the card's row agree (icon attention plan, 12 Dec 2026).
+    nonisolated public static func sidePoolDisplayName(provider: ProviderID, info: QuotaPoolInfo) -> String {
+        if provider == .antigravity && info.pool.rawValue == "3p" {
+            return "Claude / GPT models"
+        }
+        return info.displayName
     }
 
     public static func rowWindowLabel(period: QuotaPeriod, pool: QuotaPool, pools: [QuotaPoolInfo]) -> String {
@@ -3325,6 +3444,14 @@ public enum UsageColorBand: Sendable, Equatable {
             return NSColor(red: 255 / 255.0, green: 97 / 255.0, blue: 89 / 255.0, alpha: 1.0)
         }
     }
+}
+
+/// The coloured badge over the menu bar finch. It fills the button and shows an 18 pt image with only the badge drawn,
+/// so it centres exactly as the button centres the finch. Clicks pass through to the button, and VoiceOver reads the
+/// button's label, not this view.
+private final class AttentionBadgeView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
 }
 
 // NotificationCenter's addObserver and removeObserver are thread-safe, so the box is safe to touch from any isolation.

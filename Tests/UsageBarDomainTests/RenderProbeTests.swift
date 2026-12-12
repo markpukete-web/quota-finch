@@ -29,7 +29,11 @@ final class RenderProbeTests: XCTestCase {
             "icon_finch_template-dark-2x.png",
             "icon_finch_template-light-1x.png",
             "icon_finch_template-light-2x.png"
-        ]
+        ] + ["low", "exhausted", "dimmed"].flatMap { state in
+            ["dark", "light"].flatMap { appearance in
+                ["1x", "2x"].map { "icon_attention_\(state)-\(appearance)-\($0).png" }
+            }
+        }
         let aboutFiles = [
             "about-dark.png",
             "about-light.png"
@@ -114,7 +118,7 @@ final class RenderProbeTests: XCTestCase {
         let settingsFiles = settingsBaseNames.flatMap { ["\($0)-dark.png", "\($0)-light.png"] }
         let expectedFiles = iconFiles + aboutFiles + popoverFiles + settingsFiles
 
-        XCTAssertEqual(expectedFiles.count, 198)
+        XCTAssertEqual(expectedFiles.count, 210)
         for file in expectedFiles {
             let fileURL = tempDir.appendingPathComponent(file)
             XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path), "Expected \(file) to exist")
@@ -137,6 +141,22 @@ final class RenderProbeTests: XCTestCase {
         let darkIcon = try Data(contentsOf: tempDir.appendingPathComponent("icon_finch_template-dark-1x.png"))
         let lightIcon = try Data(contentsOf: tempDir.appendingPathComponent("icon_finch_template-light-1x.png"))
         XCTAssertNotEqual(darkIcon, lightIcon, "Dark and light icon renders must produce distinct pixel data")
+
+        // Each icon attention render differs from the plain finch at the same appearance and scale (plan 2026-12-12).
+        for state in ["low", "exhausted", "dimmed"] {
+            for variant in ["dark-1x", "dark-2x", "light-1x", "light-2x"] {
+                let plain = try XCTUnwrap(NSBitmapImageRep(data: try Data(contentsOf: tempDir.appendingPathComponent("icon_finch_template-\(variant).png"))))
+                let marked = try XCTUnwrap(NSBitmapImageRep(data: try Data(contentsOf: tempDir.appendingPathComponent("icon_attention_\(state)-\(variant).png"))))
+                XCTAssertEqual(plain.pixelsWide, marked.pixelsWide)
+                var differing = 0
+                for y in 0..<plain.pixelsHigh {
+                    for x in 0..<plain.pixelsWide where plain.colorAt(x: x, y: y) != marked.colorAt(x: x, y: y) {
+                        differing += 1
+                    }
+                }
+                XCTAssertGreaterThan(differing, 0, "icon_attention_\(state)-\(variant) must differ from the plain finch")
+            }
+        }
 
         let darkAbout = try Data(contentsOf: tempDir.appendingPathComponent("about-dark.png"))
         let lightAbout = try Data(contentsOf: tempDir.appendingPathComponent("about-light.png"))

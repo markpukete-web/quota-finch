@@ -20,13 +20,16 @@ public enum Launch {
         case renderPreview(path: String)
         case renderProbe(directory: String)
         case interactiveProbe
+        /// Puts the real menu bar item on the bar in each named icon state for a few seconds (icon attention plan
+        /// 2026-12-12, Task 4b). Build-only: the app parses its arguments with `RuntimeLaunch`, not here.
+        case statusItemProbe(seconds: Double, states: [String])
         case runApp
         case refuse(message: String, code: Int32)
     }
 
     static let removedFlags = ["--selftest-loop", "--fetch-now", "--refresh-now"]
     static let removedEnvironment = ["CUB_FORCE_EXPIRED"]
-    static let knownFlags = ["--render-preview", "--render-probe", "--interactive-probe"]
+    static let knownFlags = ["--render-preview", "--render-probe", "--interactive-probe", "--status-item-probe"]
 
     public static func decide(arguments: [String], environment: [String: String] = [:]) -> Decision {
         let supplied = Array(arguments.dropFirst())
@@ -67,6 +70,22 @@ public enum Launch {
                 return .refuse(message: "--render-preview needs an output path", code: 2)
             }
             return .renderPreview(path: supplied[index + 1])
+        }
+
+        if supplied.contains("--status-item-probe") {
+            // Exactly this shape. The probe prints its frames at 1 s and clicks at half time, so under 4 s it can quit
+            // before it has shown anything (Codex stage review C10).
+            let usage = "--status-item-probe takes exactly <seconds, 4 to 120> <plain|low|exhausted|dimmed[,...]>"
+            guard supplied.count == 3, supplied[0] == "--status-item-probe",
+                  let seconds = Double(supplied[1]), seconds >= 4, seconds <= 120 else {
+                return .refuse(message: usage, code: 2)
+            }
+            let states = supplied[2].split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            let known: Set<String> = ["plain", "low", "exhausted", "dimmed"]
+            guard !states.isEmpty, states.allSatisfy(known.contains) else {
+                return .refuse(message: usage, code: 2)
+            }
+            return .statusItemProbe(seconds: seconds, states: states)
         }
 
         if let index = supplied.firstIndex(of: "--render-probe") {
