@@ -58,6 +58,16 @@ final class ForbiddenOperationTests: XCTestCase {
             #"\bSecureFileStore\."#,
         ],
         "Sources/UsageBarRuntime/Diagnostics/RuntimeLogSink.swift": [#"\bSecureFileStore\."#],
+        // The reset notification's one System Settings link. `main.swift` builds this object (plan
+        // 2026-12-12-reset-notification.md, step 7).
+        "Sources/UsageBarRuntime/UI/LimitNotifications.swift": [
+            #"\bNSWorkspace\b(?!\s*\.\s*(?:shared\s*\.\s*notificationCenter|didWakeNotification|willSleepNotification)\b)"#,
+        ],
+        // The About window's "Source on GitHub" button (plan 2026-12-12-about-window.md, Task 2). The allowance covers
+        // every NSWorkspace match in the file, so testAboutViewContainsExactlyOneWorkspaceOpen holds it to the one.
+        "Sources/UsageBarRuntime/UI/AboutView.swift": [
+            #"\bNSWorkspace\b(?!\s*\.\s*(?:shared\s*\.\s*notificationCenter|didWakeNotification|willSleepNotification)\b)"#,
+        ],
         "Sources/UsageBarRuntime/FileUsageSampleLog.swift": [
             // Sample recording prepares the directory and hardens file permissions via SecureFileStore
             #"\bSecureFileStore\."#,
@@ -237,6 +247,29 @@ final class ForbiddenOperationTests: XCTestCase {
         XCTAssertTrue(
             line.contains("request.setValue(csrfToken.reveal(), forHTTPHeaderField: \"X-Codeium-Csrf-Token\")"),
             "Single .reveal() must be the X-Codeium-Csrf-Token header assignment, found: \(line)"
+        )
+    }
+
+    /// Plan 2026-12-12-about-window.md (Codex plan review P3). The allowance for `AboutView.swift` exempts every
+    /// `NSWorkspace` match in that file, so this test holds the file to one: the repository button's browser open. The
+    /// whole helper is matched, braces included, because a check of the line alone passed with the call wrapped in a
+    /// loop or moved out of the helper (Codex stage review S2, 12 Dec 2026).
+    func testAboutViewContainsExactlyOneWorkspaceOpen() throws {
+        let file = repositoryRoot.appendingPathComponent("Sources/UsageBarRuntime/UI/AboutView.swift")
+        let content = try String(contentsOf: file, encoding: .utf8)
+        let regex = try NSRegularExpression(pattern: #"\bNSWorkspace\b"#)
+        let matches = regex.matches(in: content, range: NSRange(content.startIndex..., in: content))
+        XCTAssertEqual(matches.count, 1, "AboutView.swift must contain exactly one NSWorkspace use")
+        let helper = """
+                public static func openInBrowser(_ url: URL) {
+                    NSWorkspace.shared.open(url)
+                }
+
+            """
+        XCTAssertEqual(content.components(separatedBy: helper).count, 2, "the one NSWorkspace use must be openInBrowser's whole body")
+        XCTAssertTrue(
+            content.contains("open: @escaping @MainActor (URL) -> Void = AboutWindowController.openInBrowser"),
+            "the controller's default open must be openInBrowser"
         )
     }
 

@@ -30,6 +30,8 @@ case .runApp:
             historyReader: graph.historyReader,
             loginItem: .mainApp,
             diagnostics: graph.diagnostics,
+            // Made before `application.run()`, so it is the notification centre's delegate from the start.
+            limitNotifications: SystemLimitNotifications(),
             loginItemFirstLaunchError: firstLaunchError,
             providerSwitched: { [graph] provider, on in await graph.providerSwitched(provider, on: on) },
             switchLog: graph.switchLog,

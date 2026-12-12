@@ -230,10 +230,25 @@ public struct GeneralSettingsPane: View {
                     }
                 }
             }
+            Section("Notifications") {
+                Toggle("Notify when a limit is low or used up", isOn: Binding(
+                    get: { model.limitNotificationsEnabled },
+                    set: { model.setLimitNotificationsEnabled($0) }
+                ))
+                if model.limitNotificationPermission == .refused {
+                    Text("Notifications are off for Quota Finch in System Settings.")
+                        .font(.callout)
+                        .foregroundColor(.secondary)
+                    Button("Open Notification Settings…") {
+                        model.openNotificationSettings()
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .onAppear {
             model.refreshLoginItemStatus()
+            model.refreshLimitNotificationPermission()
         }
     }
 }

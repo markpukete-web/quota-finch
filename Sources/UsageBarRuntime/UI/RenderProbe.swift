@@ -60,22 +60,51 @@ public enum RenderProbe {
             }
         }
 
-        // 2. About view scenarios (dark/light)
-        let aboutScenarios: [(String, NSAppearance, Color, ColorScheme)] = [
-            ("about-dark.png", darkAppearance, darkPopoverGround, .dark),
-            ("about-light.png", lightAppearance, lightPopoverGround, .light)
-        ]
-        for (filename, app, bg, scheme) in aboutScenarios {
-            if let pngData = renderAboutViewToPNG(appearance: app, backgroundColor: bg, colorScheme: scheme) {
-                let fileURL = targetURL.appendingPathComponent(filename)
-                do {
-                    try pngData.write(to: fileURL)
-                    print("wrote \(fileURL.path)")
-                } catch {
-                    FileHandle.standardError.write(Data("probe: could not write \(filename): \(error)\n".utf8))
-                }
+        func save(_ pngData: Data?, as filename: String) {
+            guard let pngData else {
+                FileHandle.standardError.write(Data("probe: could not render \(filename)\n".utf8))
+                return
+            }
+            let fileURL = targetURL.appendingPathComponent(filename)
+            do {
+                try pngData.write(to: fileURL)
+                print("wrote \(fileURL.path)")
+            } catch {
+                FileHandle.standardError.write(Data("probe: could not write \(filename): \(error)\n".utf8))
+            }
+        }
+
+        // 2. The About window. The probe is not the app and has no app icon, so it draws the finch. With
+        // QUOTA_FINCH_APP naming a built app, it also draws the window as that app does: the purple app icon, the
+        // version line and the copyright. Mark asked for the purple icon on 12 Dec 2026, from a finch render.
+        var aboutBundles: [(String, Bundle)] = [("about", .main)]
+        if let path = ProcessInfo.processInfo.environment["QUOTA_FINCH_APP"] {
+            if let app = Bundle(path: path), let icon = app.image(forResource: "AppIcon") {
+                NSApplication.shared.applicationIconImage = icon
+                aboutBundles.append(("about-app", app))
             } else {
-                FileHandle.standardError.write(Data("probe: could not render about scenario \(filename)\n".utf8))
+                FileHandle.standardError.write(Data("probe: no app icon in QUOTA_FINCH_APP \(path)\n".utf8))
+            }
+        }
+        for (baseName, bundle) in aboutBundles {
+            for (suffix, app) in [("dark", darkAppearance), ("light", lightAppearance)] {
+                save(renderAboutViewToPNG(appearance: app, bundle: bundle), as: "\(baseName)-\(suffix).png")
+            }
+        }
+
+        // 2b. The Acknowledgements sheet, with the licence from the repository when the run's folder holds it, and with
+        // the missing-file message (plan 2026-12-12-about-window.md, Task 3).
+        let licenceURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("Sources/CZstd/LICENSE")
+        var licences: [(String, String)] = [("about-acknowledgements-missing", AboutView.missingLicence)]
+        if let text = try? String(contentsOf: licenceURL, encoding: .utf8) {
+            licences.insert(("about-acknowledgements", text), at: 0)
+        } else {
+            FileHandle.standardError.write(Data("probe: no Sources/CZstd/LICENSE here, so only the missing-file sheet\n".utf8))
+        }
+        for (baseName, licence) in licences {
+            for (suffix, app) in [("dark", darkAppearance), ("light", lightAppearance)] {
+                save(renderAcknowledgementsToPNG(licence: licence, appearance: app), as: "\(baseName)-\(suffix).png")
             }
         }
 
@@ -297,46 +326,40 @@ public enum RenderProbe {
         return bitmapRep.representation(using: .png, properties: [:])
     }
 
-    public static func renderAboutViewToPNG(
-        appearance: NSAppearance = NSAppearance(named: .darkAqua)!,
-        backgroundColor: Color? = nil,
-        colorScheme: ColorScheme? = nil
-    ) -> Data? {
-        let isDark = (appearance.bestMatch(from: [.darkAqua, .aqua]) ?? .darkAqua) == .darkAqua
-        let resolvedBg = backgroundColor ?? (isDark
-            ? Color(red: 0.14, green: 0.14, blue: 0.16)
-            : Color(red: 0.96, green: 0.96, blue: 0.97))
-        let resolvedScheme = colorScheme ?? (isDark ? .dark : .light)
+    /// The About window's content view as the app builds it: the SwiftUI content, the divider and the AppKit buttons
+    /// (plan 2026-12-12-about-window.md, Task 3).
+    public static func renderAboutViewToPNG(appearance: NSAppearance, bundle: Bundle = .main) -> Data? {
+        let controller = AboutWindowController(appearance: appearance, bundle: bundle) { _ in }
+        defer { controller.close() }
+        guard let view = controller.window?.contentView else { return nil }
+        return renderWindowContentToPNG(view, appearance: appearance)
+    }
 
+    /// The Acknowledgements sheet at its real size, from the same function the window uses (Codex plan review P8).
+    public static func renderAcknowledgementsToPNG(licence: String, appearance: NSAppearance) -> Data? {
+        let (sheet, _) = AboutWindowController.makeAcknowledgementsSheet(licence: licence)
+        sheet.appearance = appearance
+        defer { sheet.close() }
+        guard let view = sheet.contentView else { return nil }
+        return renderWindowContentToPNG(view, appearance: appearance)
+    }
+
+    private static func renderWindowContentToPNG(_ view: NSView, appearance: NSAppearance) -> Data? {
         var pngData: Data?
         appearance.performAsCurrentDrawingAppearance {
-            let themedView = AboutView()
-                .background(resolvedBg)
-                .environment(\.colorScheme, resolvedScheme)
-
-            let hostingView = NSHostingView(rootView: themedView)
-            hostingView.appearance = appearance
-            let targetSize = hostingView.fittingSize
-            let width = max(280, targetSize.width)
-            let height = max(200, targetSize.height)
-            hostingView.frame = NSRect(x: 0, y: 0, width: width, height: height)
-
-            let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-                styleMask: [.titled, .closable],
-                backing: .buffered,
-                defer: false
-            )
-            window.contentView = hostingView
-            hostingView.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-
-            guard let rep = hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds) else {
-                return
-            }
-            appearance.performAsCurrentDrawingAppearance {
-                hostingView.cacheDisplay(in: hostingView.bounds, to: rep)
-            }
+            view.appearance = appearance
+            view.layoutSubtreeIfNeeded()
+            view.window?.displayIfNeeded()
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            // The window, not its content view, draws the background. Paint it first, or a dark render is white text on
+            // nothing (first About render, 12 Dec 2026).
+            guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            NSColor.windowBackgroundColor.setFill()
+            view.bounds.fill()
+            NSGraphicsContext.restoreGraphicsState()
+            view.cacheDisplay(in: view.bounds, to: rep)
             pngData = rep.representation(using: .png, properties: [:])
         }
         return pngData
@@ -817,6 +840,28 @@ public enum RenderProbe {
             view: AnyView(GeneralSettingsPane(model: generalUnknownItem))
         )
 
+        // 1d-2. The reset notification's section, allowed and refused (plan 2026-12-12-reset-notification.md, step 7).
+        let (notifyAllowedItem, _, _) = makeHarness(
+            now: now,
+            pinned: [.claude, .codex, .antigravity],
+            loginItem: LoginItemControl(status: { .enabled }, register: {}, unregister: {}, openSystemSettings: {})
+        )
+        notifyAllowedItem.setLimitNotificationPermissionForProbe(.allowed)
+        let notifyAllowedScenario = SettingsScenario(
+            filename: "settings_general_notifications_allowed",
+            view: AnyView(GeneralSettingsPane(model: notifyAllowedItem))
+        )
+        let (notifyRefusedItem, _, _) = makeHarness(
+            now: now,
+            pinned: [.claude, .codex, .antigravity],
+            loginItem: LoginItemControl(status: { .enabled }, register: {}, unregister: {}, openSystemSettings: {})
+        )
+        notifyRefusedItem.setLimitNotificationPermissionForProbe(.refused)
+        let notifyRefusedScenario = SettingsScenario(
+            filename: "settings_general_notifications_refused",
+            view: AnyView(GeneralSettingsPane(model: notifyRefusedItem))
+        )
+
         // 1e. settings_general_login_first_launch_error
         let (generalErrorItem, _, _) = makeHarness(
             now: now,
@@ -1068,6 +1113,8 @@ public enum RenderProbe {
             generalOffScenario,
             generalApprovalScenario,
             generalUnknownScenario,
+            notifyAllowedScenario,
+            notifyRefusedScenario,
             generalErrorScenario,
             claudeScenario,
             claudeCreditScenario,

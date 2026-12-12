@@ -64,7 +64,38 @@ final class MenuBarAttentionTests: XCTestCase {
         active: [ProviderID] = [.claude, .codex, .antigravity],
         at time: Date? = nil
     ) -> MenuBarAttention {
-        MenuBarAttention.evaluate(states: states, active: active, corePools: corePools, now: time ?? now)
+        let at = time ?? now
+        let shown = MenuBarAttention.evaluate(states: states, active: active, corePools: corePools, now: at)
+        assertFlaggedAgrees(with: shown, states: states, active: active, at: at)
+        return shown
+    }
+
+    /// Every test that evaluates also checks the reset notification's list against the badge (plan
+    /// `2026-12-12-reset-notification.md`, "Tests, red first"): the badge's limits are the limits of the highest band
+    /// that `counted` flags, in the same order, and plain or dimmed means nothing is flagged.
+    private func assertFlaggedAgrees(
+        with shown: MenuBarAttention,
+        states: [ProviderID: ProviderState],
+        active: [ProviderID],
+        at time: Date,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let flagged = MenuBarAttention.counted(states: states, active: active, corePools: corePools, now: time)
+            .filter { $0.band != nil }
+        func limits(_ band: MenuBarAttentionBand) -> [MenuBarAttentionLimit] {
+            var seen = Set<MenuBarAttentionLimit>()
+            return flagged.filter { $0.band == band }.map(\.limit).filter { seen.insert($0).inserted }
+        }
+        switch shown {
+        case .exhausted(let expected):
+            XCTAssertEqual(limits(.exhausted), expected, "flagged Exhausted differs from the badge", file: file, line: line)
+        case .low(let expected):
+            XCTAssertEqual(limits(.exhausted), [], "flagged Exhausted under a Low badge", file: file, line: line)
+            XCTAssertEqual(limits(.low), expected, "flagged Low differs from the badge", file: file, line: line)
+        case .plain, .dimmed:
+            XCTAssertEqual(flagged, [], "flagged a window under a plain or dimmed badge", file: file, line: line)
+        }
     }
 
     private func nextChange(

@@ -257,6 +257,7 @@ HELPER_PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$APP_VERSION</string>
   <key>CFBundleVersion</key><string>$APP_BUILD</string>
+  <key>NSHumanReadableCopyright</key><string>© 2026 Mark Ma</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>LSEnvironment</key><dict><key>MallocLargeCache</key><string>0</string></dict>

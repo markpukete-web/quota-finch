@@ -169,6 +169,21 @@ public final class CoordinatorStatusItem: ObservableObject {
     private let loginItem: LoginItemControl?
     private let diagnostics: (any RuntimeDiagnostics)?
 
+    /// The reset notification (plan `docs/superpowers/plans/2026-12-12-reset-notification.md`). Nil, the default, tells
+    /// nothing, so tests and the render probe stay silent. The status item holds the poster for the app's life, because
+    /// the notification centre holds its delegate weakly.
+    private let limitNotifications: (any LimitNotificationPosting)?
+    /// The Settings switch. Absent in `UserDefaults` means on (Mark's default 3, 12 Dec 2026).
+    @Published public private(set) var limitNotificationsEnabled: Bool
+    /// What macOS last said, or nil before the first answer.
+    @Published public private(set) var limitNotificationPermission: LimitNotificationPermission?
+    /// Permission reads are numbered so a slow read cannot overwrite a newer answer (Codex plan review A4).
+    private var permissionReadsStarted = 0
+    private var permissionReadApplied = 0
+    private var hasRequestedLimitPermission = false
+    /// The zone of the reset time in a notification's text, read at each tell. Tests pin it.
+    var limitNotificationTimeZone: () -> TimeZone = { .current }
+
     /// The full provider order and the off set, as Settings last left them. The checkbox and the popover read
     /// this, so a click shows at once, before the coordinator has applied it (v1.3 Settings, 4 Nov 2026).
     @Published public private(set) var providerSelection: ProviderSelection
@@ -447,6 +462,7 @@ public final class CoordinatorStatusItem: ObservableObject {
         historyReader: (any UsageHistoryReading)? = nil,
         loginItem: LoginItemControl? = nil,
         diagnostics: (any RuntimeDiagnostics)? = nil,
+        limitNotifications: (any LimitNotificationPosting)? = nil,
         loginItemFirstLaunchError: String? = nil,
         createStatusItem: Bool = true,
         statusBar: NSStatusBar = .system,
@@ -497,6 +513,8 @@ public final class CoordinatorStatusItem: ObservableObject {
         self.claudeDesktopSetup = claudeDesktopSetup
         self.loginItem = loginItem
         self.diagnostics = diagnostics
+        self.limitNotifications = limitNotifications
+        self.limitNotificationsEnabled = userDefaults.map(LimitNotificationSetting.isEnabled) ?? true
         self.loginItemStatus = loginItem?.status()
         if let loginItemFirstLaunchError {
             self.loginItemError = "Could not add Quota Finch to Login Items when it first ran: \(loginItemFirstLaunchError)"
@@ -538,6 +556,9 @@ public final class CoordinatorStatusItem: ObservableObject {
         if startTimer {
             self.startTimer()
         }
+
+        // The launch read. With the switch on and no answer yet, it asks macOS once.
+        refreshLimitNotificationPermission()
 
         if startObservation {
             // Kick off initial scheduled refresh
@@ -1806,9 +1827,10 @@ public final class CoordinatorStatusItem: ObservableObject {
         togglePopover()
     }
 
-    /// Sets the icon, its label and its next deadline from `currentStates`, and nothing else. It never calls
-    /// `updateUI`, schedules the poll timer, reloads a loader or starts a read: `updateUI` re-arms the poll timer, so
-    /// calling it here could bring a read forward (Codex plan review A4, 12 Dec 2026).
+    /// Sets the icon, its label and its next deadline from `currentStates`, then decides the reset notification, which
+    /// writes its records and hands any notification to macOS. It never calls `updateUI`, schedules the poll timer,
+    /// reloads a loader or starts a read: `updateUI` re-arms the poll timer, so calling it here could bring a read
+    /// forward (Codex plan review A4, 12 Dec 2026).
     private func refreshAttention() {
         let now = clock.now
         let active = activeProviderIDs()
@@ -1842,6 +1864,146 @@ public final class CoordinatorStatusItem: ObservableObject {
         scheduleAttentionDeadline(
             MenuBarAttention.nextChange(states: currentStates, active: active, corePools: corePools, now: now)
         )
+        tellLimits(active: active, corePools: corePools, now: now)
+    }
+
+    // MARK: - Reset notification
+
+    /// Decides, writes the records once, then schedules: the order is synchronous, so a second refresh straight after,
+    /// as on a wake, finds the records written (plan "The rule", "Order"). Nothing is told or recorded while the switch
+    /// is off, while macOS does not allow notifications, or with no `UserDefaults` to keep the records in.
+    private func tellLimits(active: [ProviderID], corePools: [ProviderID: QuotaPool], now: Date) {
+        guard let poster = limitNotifications, let userDefaults,
+              limitNotificationsEnabled, limitNotificationPermission == .allowed else { return }
+        let counted = MenuBarAttention.counted(states: currentStates, active: active, corePools: corePools, now: now)
+        let records = LimitNotificationSetting.readRecords(userDefaults)
+        let decision = LimitNotificationRule.decide(counted: counted, records: records, now: now)
+        if decision.records != records {
+            LimitNotificationSetting.writeRecords(decision.records, to: userDefaults)
+        }
+        for entry in decision.tell {
+            guard let band = entry.band, let reset = entry.window.resetsAt else { continue }
+            let key = LimitNotificationKey(provider: entry.limit.provider, window: entry.window.id, band: band)
+            let text = Self.limitNotificationText(entry, name: providerDisplayName, timeZone: limitNotificationTimeZone())
+            let window = "\(entry.limit.provider.rawValue)|\(entry.window.id.rawValue)"
+            let resetText = ISO8601DateFormatter().string(from: reset)
+            let written = decision.records[key]
+            // A window told Exhausted also gets a Low record, so a jump to 100% does not tell Low later in the cycle
+            // (the rule). When macOS refuses, nothing was shown, so a Low record this decision wrote goes too. A
+            // Low record from an earlier, shown notification stays (Codex PR #35 review, 12 Dec 2026).
+            let lowKey = LimitNotificationKey(provider: key.provider, window: key.window, band: .low)
+            let writtenLow = band == .exhausted && decision.records[lowKey] != records[lowKey] ? decision.records[lowKey] : nil
+            // One identifier per tell. A refilled budget keeps its reset time, and macOS replaces a notification that
+            // shares an identifier (Codex stage review S2, 12 Dec 2026).
+            let identifier = "\(LimitNotificationSetting.entry(key))|\(UUID().uuidString)"
+            poster.schedule(identifier: identifier, title: text.title, body: text.body) { [weak self] error in
+                guard let self else { return }
+                guard let error else {
+                    self.diagnostics?.logInfo("[NOTIFY] scheduled window=\(window) band=\(band.rawValue) reset=\(resetText)")
+                    return
+                }
+                let nsError = error as NSError
+                let code = "error=\(nsError.domain) \(nsError.code)"
+                guard SystemLimitNotifications.isNotAllowed(error) else {
+                    // At most once per cycle: a failure is logged and the record stays (Mark's default 6, 12 Dec 2026).
+                    self.diagnostics?.logInfo("[NOTIFY] scheduling failed window=\(window) band=\(band.rawValue) \(code)")
+                    return
+                }
+                // The cached permission was stale: notifications were turned off after the last read. Nothing was
+                // shown, so the record is released, and only while it is still the one this decision wrote. A later
+                // cycle's record stays (Codex stage review S1, 12 Dec 2026).
+                let released = self.releaseLimitRecord(key, ifStill: written)
+                _ = self.releaseLimitRecord(lowKey, ifStill: writtenLow)
+                self.diagnostics?.logInfo(
+                    "[NOTIFY] scheduling not allowed window=\(window) band=\(band.rawValue) \(code) record "
+                        + (released ? "released" : "not released, a later decision changed or ended it")
+                )
+                self.refreshLimitNotificationPermission()
+            }
+        }
+    }
+
+    private func releaseLimitRecord(_ key: LimitNotificationKey, ifStill written: LimitNotificationRecord?) -> Bool {
+        guard let userDefaults, let written else { return false }
+        var records = LimitNotificationSetting.readRecords(userDefaults)
+        guard records[key] == written else { return false }
+        records[key] = nil
+        LimitNotificationSetting.writeRecords(records, to: userDefaults)
+        return true
+    }
+
+    /// The badge's own limit name and state for the title, and the card's own remaining text with the reset's day for
+    /// the body. The card keeps 99.99% used as "<1% left", so the body never contradicts the band. The day is always
+    /// named, because the notification stays in Notification Center after today.
+    static func limitNotificationText(
+        _ entry: MenuBarAttentionWindow,
+        name: (ProviderID) -> String,
+        timeZone: TimeZone
+    ) -> (title: String, body: String) {
+        let state = entry.band == .exhausted ? "used up" : "low"
+        var body = "\(formatRemainingPercentage(entry.window.used))."
+        if let reset = entry.window.resetsAt {
+            body += " Resets \(shortDayTime(reset, in: timeZone))."
+        }
+        return ("\(limitName(entry.limit, name: name)) \(state)", body)
+    }
+
+    /// The Settings switch. Published, then written. Turning it on decides at once, and asks macOS if it has not been
+    /// asked.
+    public func setLimitNotificationsEnabled(_ enabled: Bool) {
+        guard enabled != limitNotificationsEnabled else { return }
+        limitNotificationsEnabled = enabled
+        if let userDefaults { LimitNotificationSetting.setEnabled(enabled, in: userDefaults) }
+        guard enabled else { return }
+        if limitNotificationPermission == .notAnswered { requestLimitPermission() }
+        refreshAttention()
+    }
+
+    /// Reads what macOS allows. Runs at launch, after every `updateUI` and when Settings appears. A change to allowed
+    /// decides at once.
+    public func refreshLimitNotificationPermission() {
+        guard let poster = limitNotifications else { return }
+        permissionReadsStarted += 1
+        let sequence = permissionReadsStarted
+        poster.readPermission { [weak self] permission in
+            self?.applyLimitPermission(permission, sequence: sequence)
+        }
+    }
+
+    private func applyLimitPermission(_ permission: LimitNotificationPermission, sequence: Int) {
+        guard sequence > permissionReadApplied else { return }
+        permissionReadApplied = sequence
+        guard permission != limitNotificationPermission else { return }
+        limitNotificationPermission = permission
+        diagnostics?.logInfo("[NOTIFY] permission \(permission.logText)")
+        if permission == .notAnswered, limitNotificationsEnabled, !hasRequestedLimitPermission {
+            requestLimitPermission()
+        }
+        if permission == .allowed { refreshAttention() }
+    }
+
+    /// Asks macOS at most once per launch. The answer arrives through a fresh read.
+    private func requestLimitPermission() {
+        guard let poster = limitNotifications, !hasRequestedLimitPermission else { return }
+        hasRequestedLimitPermission = true
+        poster.requestPermission { [weak self] result in
+            if case .failure(let error) = result {
+                let nsError = error as NSError
+                self?.diagnostics?.logInfo("[NOTIFY] permission request failed error=\(nsError.domain) \(nsError.code)")
+            }
+            self?.refreshLimitNotificationPermission()
+        }
+    }
+
+    /// The render probe has no poster. It sets the answer Settings draws.
+    func setLimitNotificationPermissionForProbe(_ permission: LimitNotificationPermission) {
+        limitNotificationPermission = permission
+    }
+
+    /// The Settings button shown when the permission is refused.
+    public func openNotificationSettings() {
+        guard let poster = limitNotifications, !poster.openSettings() else { return }
+        diagnostics?.logInfo("[NOTIFY] could not open Notification Settings")
     }
 
     private func scheduleAttentionDeadline(_ deadline: Date?) {
@@ -1888,11 +2050,7 @@ public final class CoordinatorStatusItem: ObservableObject {
             guard items.count > 1 else { return items.first ?? "" }
             return items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
         }
-        func limit(_ limit: MenuBarAttentionLimit) -> String {
-            [name(limit.provider), limit.poolName, limit.period == .session ? "5-hour" : "weekly", "limit"]
-                .compactMap { $0 }
-                .joined(separator: " ")
-        }
+        func limit(_ limit: MenuBarAttentionLimit) -> String { limitName(limit, name: name) }
         switch attention {
         case .plain:
             return "Quota Finch — open usage"
@@ -1903,6 +2061,13 @@ public final class CoordinatorStatusItem: ObservableObject {
         case .dimmed(let missing):
             return "Quota Finch — no current reading for \(list(missing.map(name))) — open usage"
         }
+    }
+
+    /// "Claude 5-hour limit", "Antigravity Claude / GPT models weekly limit": the badge label's and the notification's.
+    nonisolated static func limitName(_ limit: MenuBarAttentionLimit, name: (ProviderID) -> String) -> String {
+        [name(limit.provider), limit.poolName, limit.period == .session ? "5-hour" : "weekly", "limit"]
+            .compactMap { $0 }
+            .joined(separator: " ")
     }
 
     public func updateUI(states incoming: [ProviderID: ProviderState]) {
@@ -1942,6 +2107,7 @@ public final class CoordinatorStatusItem: ObservableObject {
 
         self.currentTitle = ""
         refreshAttention()
+        refreshLimitNotificationPermission()
 
         // Prune transient expansion state:
         // On each successful snapshot, intersect with that snapshot's accepted pool IDs;

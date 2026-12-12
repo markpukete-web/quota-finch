@@ -4258,6 +4258,53 @@ final class CoordinatorStatusItemTests: XCTestCase {
         XCTAssertTrue(statusItem.aboutWindowController === firstWindowController, "Repeated showAbout must reuse the existing window controller")
     }
 
+    /// Plan 2026-12-12-about-window.md, Task 2 (Codex plan review P2). With the Acknowledgements sheet attached, the
+    /// Command-W route (`performClose`) leaves About open with its sheet: AppKit refuses the close. After Done it closes,
+    /// and About reopens on the same controller with no sheet, where one press attaches one.
+    @MainActor
+    func testAboutWithSheetOpenStaysOpenUntilDone() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let (coordinator, registry, clock, _, _, _) = try makeCoordinator(now: now)
+        let statusItem = CoordinatorStatusItem(
+            coordinator: coordinator,
+            registry: registry,
+            clock: clock,
+            createStatusItem: false,
+            startTimer: false,
+            startObservation: false
+        )
+        statusItem.presentWindow = presentInvisibly
+        defer { statusItem.aboutWindowController?.close() }
+        func settle(_ condition: () -> Bool) -> Bool {
+            let end = Date().addingTimeInterval(2)
+            while !condition(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+            return condition()
+        }
+
+        statusItem.showAbout()
+        let controller = try XCTUnwrap(statusItem.aboutWindowController)
+        let window = try XCTUnwrap(controller.window)
+        controller.acknowledgementsButton.performClick(nil)
+        XCTAssertTrue(settle { window.attachedSheet != nil }, "the sheet must attach before the close")
+
+        window.performClose(nil)
+        XCTAssertFalse(settle { !window.isVisible }, "About must not close while its sheet is attached")
+        XCTAssertNotNil(window.attachedSheet)
+
+        try XCTUnwrap(controller.doneButton).performClick(nil)
+        XCTAssertTrue(settle { window.attachedSheet == nil })
+        window.performClose(nil)
+        XCTAssertTrue(settle { !window.isVisible })
+
+        statusItem.showAbout()
+        XCTAssertTrue(statusItem.aboutWindowController === controller)
+        XCTAssertTrue(settle { window.isVisible })
+        XCTAssertNil(window.attachedSheet)
+        controller.acknowledgementsButton.performClick(nil)
+        XCTAssertTrue(settle { window.attachedSheet != nil })
+        XCTAssertEqual(window.sheets.count, 1)
+    }
+
     @MainActor
     func testAboutWindowClosesWithCommandW() throws {
         let now = Date(timeIntervalSince1970: 1_700_000_000)

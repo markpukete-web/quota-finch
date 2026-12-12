@@ -22,6 +22,14 @@ a token.
 **An honest number, or an honest failure.** When a read fails, the app withdraws its numbers and says which kind of
 failure it was. It rejects a reply that does not match what the provider is known to send, rather than guess.
 
+## When a limit runs low
+
+The finch in the menu bar gets a badge when a five-hour window has 15% or less left, and when any window is used up.
+It dims when a provider that is switched on and has read before has no current reading.
+
+A notification says when a window has 15% or less left, weekly windows included, and again when it is used up. Each
+comes once per reset cycle. Settings → General → Notifications turns them off.
+
 ## How each provider is read
 
 **Claude.** Choose the source in Settings. From Claude Code, the app reads the `Claude Code-credentials` keychain item

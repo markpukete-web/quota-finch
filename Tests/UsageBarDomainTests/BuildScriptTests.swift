@@ -384,4 +384,18 @@ final class BuildScriptTests: XCTestCase {
         // A quoted heredoc would write the text "$APP_VERSION" into the plist instead of the version.
         XCTAssertEqual(try captures(#"cat > "[^"]+/Info\.plist" <<('?\w+'?)$"#, in: text), ["HELPER_PLIST", "PLIST"])
     }
+
+    /// Plan 2026-12-12-about-window.md (Codex plan review P7): the copyright goes into the app's Info.plist once, and
+    /// not into the helper's.
+    func testCopyrightKeyIsInTheAppPlistOnly() throws {
+        let script = try String(contentsOf: buildScript, encoding: .utf8)
+        XCTAssertEqual(script.components(separatedBy: "NSHumanReadableCopyright").count - 1, 1)
+        let app = try XCTUnwrap(script.range(of: #"cat > "$APP/Contents/Info.plist" <<PLIST"#))
+        let appEnd = try XCTUnwrap(script.range(of: "\nPLIST\n", range: app.upperBound..<script.endIndex))
+        XCTAssertTrue(
+            script[app.upperBound..<appEnd.lowerBound]
+                .contains("<key>NSHumanReadableCopyright</key><string>© 2026 Mark Ma</string>")
+        )
+    }
+
 }

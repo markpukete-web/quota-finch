@@ -16,6 +16,21 @@ struct MenuBarAttentionLimit: Hashable, Sendable {
     }
 }
 
+/// A badge band. A window is in at most one, its highest: Exhausted at 100% or more on any window, else Low at 85% or
+/// more on a 5-hour window.
+enum MenuBarAttentionBand: String, CaseIterable, Sendable {
+    case low
+    case exhausted
+}
+
+/// One window the card shows now, with its limit's name and its badge band. The reset notification reads all of them:
+/// it bands each window itself (`LimitNotificationRule.band(of:)`), and every one is evidence that a cycle has ended.
+struct MenuBarAttentionWindow: Equatable, Sendable {
+    let limit: MenuBarAttentionLimit
+    let window: UsageWindow
+    let band: MenuBarAttentionBand?
+}
+
 /// What the menu bar finch shows. The rule and its row numbers are the design's
 /// (`docs/superpowers/specs/2026-12-12-icon-attention-design.md`, "The rule, in full").
 enum MenuBarAttention: Equatable, Sendable {
@@ -48,22 +63,56 @@ enum MenuBarAttention: Equatable, Sendable {
             let corePool = corePools[provider]
             let snapshotPools = state.lastGood?.pools ?? []
             exhausted += sortedLimits(
-                windows.filter { UsageColorBand.isExhausted($0.used.used) },
-                provider: provider, corePool: corePool, pools: snapshotPools
+                windows.filter(isExhausted), provider: provider, corePool: corePool, pools: snapshotPools
             )
-            // Low on a 5-hour window only. Low on any window badged the icon 41% of awake time in the replay of Mark's
-            // 40 days, against 10.6% for this rule (`scratch/icon-attention-2026-12-12/replay-2026-12-12.txt`). Mark
-            // chose it on 12 Dec 2026.
-            low += sortedLimits(
-                windows.filter { $0.period == .session && UsageColorBand.of(percentage: $0.used) == .danger },
-                provider: provider, corePool: corePool, pools: snapshotPools
-            )
+            low += sortedLimits(windows.filter(isLow), provider: provider, corePool: corePool, pools: snapshotPools)
         }
 
         if !exhausted.isEmpty { return .exhausted(exhausted) }
         if !low.isEmpty { return .low(low) }
         if !missing.isEmpty { return .dimmed(missing: missing) }
         return .plain
+    }
+
+    /// Every window the card shows now, in the badge's order: providers as `active` lists them, then each provider's
+    /// windows as `sortedLimits` orders their limits, ties by window id. `evaluate` keeps its own body, because plain
+    /// and dimmed depend on providers with no window here (Codex plan review B1, 12 Dec 2026). The two share
+    /// `countedWindows`, `isExhausted` and `isLow`.
+    static func counted(
+        states: [ProviderID: ProviderState],
+        active: [ProviderID],
+        corePools: [ProviderID: QuotaPool],
+        now: Date
+    ) -> [MenuBarAttentionWindow] {
+        var result: [MenuBarAttentionWindow] = []
+        for provider in uniqued(active) {
+            guard let state = states[provider], state.lastSuccess != nil else { continue }
+            let corePool = corePools[provider]
+            let pools = state.lastGood?.pools ?? []
+            let windows = countedWindows(state, corePool: corePool, now: now).map { window in
+                MenuBarAttentionWindow(
+                    limit: limit(for: window, provider: provider, corePool: corePool, pools: pools),
+                    window: window,
+                    band: isExhausted(window) ? .exhausted : isLow(window) ? .low : nil
+                )
+            }
+            result += windows.sorted { lhs, rhs in
+                if lhs.limit != rhs.limit { return limitOrder(lhs.limit, rhs.limit) }
+                return lhs.window.id.rawValue < rhs.window.id.rawValue
+            }
+        }
+        return result
+    }
+
+    private static func isExhausted(_ window: UsageWindow) -> Bool {
+        UsageColorBand.isExhausted(window.used.used)
+    }
+
+    /// Low on a 5-hour window only. Low on any window badged the icon 41% of awake time in the replay of Mark's 40
+    /// days, against 10.6% for this rule (`scratch/icon-attention-2026-12-12/replay-2026-12-12.txt`). Mark chose it on
+    /// 12 Dec 2026. It also holds at 100%: `evaluate` badges Exhausted first, and `counted` asks `isExhausted` first.
+    private static func isLow(_ window: UsageWindow) -> Bool {
+        window.period == .session && UsageColorBand.of(percentage: window.used) == .danger
     }
 
     /// The earliest moment the state can change without a read, or nil. Only a moment that can change a provider's
@@ -125,27 +174,36 @@ enum MenuBarAttention: Equatable, Sendable {
         corePool: QuotaPool?,
         pools: [QuotaPoolInfo]
     ) -> [MenuBarAttentionLimit] {
-        let limits = windows.map { window -> MenuBarAttentionLimit in
-            // With no pool list the card names a side pool by its raw id (`popoverProviders`). `isOnCard` keeps out a
-            // side pool that a non-empty list leaves unnamed, so the fallback serves only the empty list.
-            let info = window.pool == corePool ? nil
-                : pools.first { $0.pool == window.pool } ?? QuotaPoolInfo(pool: window.pool, displayName: window.pool.rawValue)
-            return MenuBarAttentionLimit(
-                provider: provider,
-                poolName: info.map { CoordinatorStatusItem.sidePoolDisplayName(provider: provider, info: $0) },
-                period: window.period
-            )
+        let limits = windows.map { limit(for: $0, provider: provider, corePool: corePool, pools: pools) }
+        return uniqued(limits).sorted(by: limitOrder)
+    }
+
+    private static func limit(
+        for window: UsageWindow,
+        provider: ProviderID,
+        corePool: QuotaPool?,
+        pools: [QuotaPoolInfo]
+    ) -> MenuBarAttentionLimit {
+        // With no pool list the card names a side pool by its raw id (`popoverProviders`). `isOnCard` keeps out a
+        // side pool that a non-empty list leaves unnamed, so the fallback serves only the empty list.
+        let info = window.pool == corePool ? nil
+            : pools.first { $0.pool == window.pool } ?? QuotaPoolInfo(pool: window.pool, displayName: window.pool.rawValue)
+        return MenuBarAttentionLimit(
+            provider: provider,
+            poolName: info.map { CoordinatorStatusItem.sidePoolDisplayName(provider: provider, info: $0) },
+            period: window.period
+        )
+    }
+
+    /// The snapshot's window order is the decoder's. Sort so one state always gives one label: core pool first, then
+    /// side pools by name, the 5-hour window before the week.
+    private static func limitOrder(_ lhs: MenuBarAttentionLimit, _ rhs: MenuBarAttentionLimit) -> Bool {
+        if lhs.poolName != rhs.poolName {
+            guard let left = lhs.poolName else { return true }
+            guard let right = rhs.poolName else { return false }
+            return left < right
         }
-        // The snapshot's window order is the decoder's. Sort so one state always gives one label: core pool first,
-        // then side pools by name, the 5-hour window before the week.
-        return uniqued(limits).sorted { lhs, rhs in
-            if lhs.poolName != rhs.poolName {
-                guard let left = lhs.poolName else { return true }
-                guard let right = rhs.poolName else { return false }
-                return left < right
-            }
-            return lhs.period == .session && rhs.period == .weekly
-        }
+        return lhs.period == .session && rhs.period == .weekly
     }
 
     private static func uniqued<Element: Hashable>(_ elements: [Element]) -> [Element] {
