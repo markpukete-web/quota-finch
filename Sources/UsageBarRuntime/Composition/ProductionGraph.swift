@@ -54,10 +54,10 @@ public final class ProductionGraph: Sendable {
 
     /// The sole production composition entry point.
     ///
-    /// Constructs live system components (DarwinProcessEnumerator,
-    /// AntigravityLoopbackHTTPClient, AgyProcessLauncher, AgyChildOwnershipStore, AgyBinaryResolver)
-    /// and assembles the production graph. Tests must NEVER invoke this entry point; tests must
-    /// supply explicit Antigravity composition with no live defaults.
+    /// Constructs live system components (DarwinProcessEnumerator, AgyProcessLauncher,
+    /// AgyChildOwnershipStore, AgyBinaryResolver) and assembles the production graph. The init builds both
+    /// Antigravity loopback clients, so their schemes have one source that tests reach. Tests must NEVER invoke
+    /// this entry point; tests must supply explicit Antigravity composition with no live defaults.
     public static func live(
         storageDirectory: URL? = nil,
         logDirectory: URL? = nil,
@@ -88,7 +88,6 @@ public final class ProductionGraph: Sendable {
         let claudeSource = ClaudeSourceSetting.resolve(userDefaults, diagnostics: actualDiagnostics)
 
         let procEnum = DarwinProcessEnumerator()
-        let loopback = AntigravityLoopbackHTTPClient()
         let launcher = AgyProcessLauncher()
         let ownershipStore = AgyChildOwnershipStore(directory: stateDir)
         let resolver = AgyBinaryResolver()
@@ -115,7 +114,6 @@ public final class ProductionGraph: Sendable {
             codexTransport: codexTransport,
             antigravityProcessEnumerator: procEnum,
             antigravityPortEnumerator: nil,
-            antigravityLoopbackClient: loopback,
             agyComposition: .components(
                 resolver: resolver,
                 launcher: launcher,
@@ -151,6 +149,7 @@ public final class ProductionGraph: Sendable {
         antigravityProcessEnumerator: (any ProcessEnumerator)? = nil,
         antigravityPortEnumerator: (any ListeningPortEnumerator)? = nil,
         antigravityLoopbackClient: (any AntigravityLoopbackClient)? = nil,
+        agyChildLoopbackClient: (any AntigravityLoopbackClient)? = nil,
         agyComposition: AntigravityComposition,
         systemSleepState: SystemSleepState? = nil,
         stateStore: (any ProviderStateStore)? = nil,
@@ -230,7 +229,13 @@ public final class ProductionGraph: Sendable {
         }
 
         let actualSleeper = sleeper ?? SystemSleeper()
-        let loopback = antigravityLoopbackClient ?? AntigravityLoopbackHTTPClient()
+        // The editor's servers (Antigravity.app and the `--hub` server) speak HTTPS.
+        let editorLoopback = antigravityLoopbackClient ?? AntigravityLoopbackHTTPClient(scheme: .https)
+        // Quota Finch's own `agy` child speaks plain HTTP from 1.5.32 on, and its HTTP port answers on older versions
+        // too. Its client has a parameter of its own. Before 17 Dec 2026 one injected client served both paths, so an
+        // editor client would have reached the child and failed every read. `live()` passes neither client.
+        // Plan 2026-12-17-agy-child-plain-http.md.
+        let agyChildLoopback = agyChildLoopbackClient ?? AntigravityLoopbackHTTPClient(scheme: .http)
 
         let supervisor: AgyChildSupervisor
         let antigravityReader: AntigravityUsageReader
@@ -245,7 +250,7 @@ public final class ProductionGraph: Sendable {
                 ownershipStore: disabledStore,
                 processEnumerator: procEnum,
                 portEnumerator: portEnum,
-                loopbackClient: loopback,
+                loopbackClient: agyChildLoopback,
                 wallClock: clock,
                 sleeper: actualSleeper,
                 onCleanupFailure: { message in
@@ -271,7 +276,7 @@ public final class ProductionGraph: Sendable {
                 ownershipStore: ownershipStore,
                 processEnumerator: procEnum,
                 portEnumerator: portEnum,
-                loopbackClient: loopback,
+                loopbackClient: agyChildLoopback,
                 wallClock: clock,
                 sleeper: actualSleeper,
                 onCleanupFailure: { message in
@@ -292,7 +297,7 @@ public final class ProductionGraph: Sendable {
             let loopbackSource = AntigravityLoopbackSource(
                 processEnumerator: procEnum,
                 portEnumerator: portEnum,
-                loopbackClient: loopback,
+                loopbackClient: editorLoopback,
                 discoveryFileReader: discoveryFileReader,
                 sleeper: actualSleeper,
                 wallClock: clock,
@@ -313,7 +318,10 @@ public final class ProductionGraph: Sendable {
         let codexReader = CodexUsageReader(
             credentialSource: actualCodexCredSource,
             transport: actualCodexTransport,
-            clock: clock
+            clock: clock,
+            onDiagnostic: { summary in
+                actualDiagnostics.logInfo(summary)
+            }
         )
 
         let registry = try ProviderRegistry(

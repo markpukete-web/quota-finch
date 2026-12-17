@@ -4858,6 +4858,49 @@ final class CoordinatorStatusItemTests: XCTestCase {
         XCTAssertEqual(withZoneDefault, "22 Sep 2026, 17:00 GMT+10")
     }
 
+    // Since 14 Dec 2026 the card's reset formatters are built once per pattern and shared
+    // (`docs/superpowers/plans/2026-12-14-reset-formatter-reuse.md`). A shared formatter keeps what the
+    // last call set. Each of the next three tests calls twice or more with different inputs, so a call
+    // that took the previous call's zone, calendar or pattern would print the previous call's text.
+
+    func testResetFormattersTakeEachCallsZone() {
+        let date = Date(timeIntervalSince1970: 1_790_000_000) // 21 Sep 2026, 14:13:20 UTC
+        let newYork = TimeZone(identifier: "America/New_York")!
+        let utc = TimeZone(identifier: "UTC")!
+
+        XCTAssertEqual(CoordinatorStatusItem.formatExactResetDate(resetsAt: date, timeZone: newYork), "21 Sep 2026, 10:13 EDT")
+        XCTAssertEqual(CoordinatorStatusItem.formatResetZoneLabel(resetsAt: date, timeZone: newYork), "EDT")
+        XCTAssertEqual(CoordinatorStatusItem.formatExactResetDate(resetsAt: date, timeZone: utc), "21 Sep 2026, 14:13 GMT")
+        XCTAssertEqual(CoordinatorStatusItem.formatResetZoneLabel(resetsAt: date, timeZone: utc), "GMT")
+    }
+
+    func testResetFormattersTakeEachCallsCalendar() {
+        let date = Date(timeIntervalSince1970: 1_790_000_000)
+        let utc = TimeZone(identifier: "UTC")!
+
+        let buddhist = CoordinatorStatusItem.formatExactResetDate(
+            resetsAt: date, calendar: Calendar(identifier: .buddhist), timeZone: utc, includeZone: false
+        )
+        XCTAssertEqual(buddhist, "21 Sep 2569, 14:13")
+        let gregorian = CoordinatorStatusItem.formatExactResetDate(
+            resetsAt: date, calendar: Calendar(identifier: .gregorian), timeZone: utc, includeZone: false
+        )
+        XCTAssertEqual(gregorian, "21 Sep 2026, 14:13")
+    }
+
+    func testResetFormattersKeepEachPatternApart() {
+        let date = Date(timeIntervalSince1970: 1_790_000_000)
+        let brisbane = TimeZone(identifier: "Australia/Brisbane")!
+
+        XCTAssertEqual(CoordinatorStatusItem.formatExactResetDate(resetsAt: date, timeZone: brisbane), "22 Sep 2026, 00:13 GMT+10")
+        XCTAssertEqual(
+            CoordinatorStatusItem.formatExactResetDate(resetsAt: date, timeZone: brisbane, includeZone: false),
+            "22 Sep 2026, 00:13"
+        )
+        XCTAssertEqual(CoordinatorStatusItem.formatResetZoneLabel(resetsAt: date, timeZone: brisbane), "GMT+10")
+        XCTAssertEqual(CoordinatorStatusItem.formatExactResetDate(resetsAt: date, timeZone: brisbane), "22 Sep 2026, 00:13 GMT+10")
+    }
+
     func testPopoverProviderViewModelSharedResetZoneLabel() throws {
         let pool = try QuotaPool(validating: "claude.default")
 
@@ -5038,6 +5081,7 @@ final class CoordinatorStatusItemTests: XCTestCase {
             headerAgeText: nil,
             state: ProviderState(lastGood: nil, status: .live),
             eligibleWindows: [],
+            now: now,
             showsInactiveSessionWhenAbsent: hasInactivePlaceholder,
             statusBlock: nil,
             coreWindows: rows,
@@ -5543,6 +5587,7 @@ final class CoordinatorStatusItemTests: XCTestCase {
             headerAgeText: nil,
             state: ProviderState(status: .live),
             eligibleWindows: [exhaustedSideWin],
+            now: now,
             showsInactiveSessionWhenAbsent: true,
             statusBlock: nil,
             coreWindows: [
@@ -7729,6 +7774,7 @@ final class CoordinatorStatusItemTests: XCTestCase {
                 displayName: "Codex",
                 state: ProviderState(lastGood: nil, status: .live),
                 eligibleWindows: [],
+                now: Date(timeIntervalSince1970: 1_700_000_000),
                 creditsText: credits,
                 freeResetsText: freeResets,
                 cloudCreditText: cloudCredit,

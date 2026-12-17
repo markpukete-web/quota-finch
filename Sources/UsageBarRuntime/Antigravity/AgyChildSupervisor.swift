@@ -73,7 +73,8 @@ public final class AgyChildSupervisor: @unchecked Sendable {
     private let ownershipStore: any AgyChildOwnershipStoring
     private let processEnumerator: any ProcessEnumerator
     private let portEnumerator: any ListeningPortEnumerator
-    private let loopbackClient: any AntigravityLoopbackClient
+    // Internal, not private: ProductionGraphTests checks which loopback client each Antigravity path got.
+    let loopbackClient: any AntigravityLoopbackClient
     private let wallClock: any WallClock
     private let sleeper: any Sleeper
     private let readinessTimeout: TimeInterval

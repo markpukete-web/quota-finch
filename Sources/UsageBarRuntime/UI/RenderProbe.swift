@@ -707,7 +707,8 @@ public enum RenderProbe {
             period: .session,
             displayLabel: "5h",
             used: try! Percentage(used: used),
-            resetsAt: now.addingTimeInterval(3_600)
+            resetsAt: now.addingTimeInterval(3_600),
+            length: 5 * 60 * 60
         )
         let snapshot = ProviderSnapshot(
             provider: .claude,
@@ -984,7 +985,8 @@ public enum RenderProbe {
             period: .session,
             displayLabel: "Session",
             used: try! Percentage(used: 35.0),
-            resetsAt: now.addingTimeInterval(3600)
+            resetsAt: now.addingTimeInterval(3600),
+            length: 5 * 60 * 60
         )
         let codexSnapshot = ProviderSnapshot(
             provider: .codex,
@@ -1440,6 +1442,12 @@ public enum RenderProbe {
         // pool expanded, then again scrolled to the bottom so the Details rows are seen.
         let (viewAntigravityUntouched3p, _) = makeAntigravityUntouched3pPopover(now: now, expandsDetails: false)
         let (viewAntigravityUntouched3pDetails, _) = makeAntigravityUntouched3pPopover(now: now, expandsDetails: true)
+        // Pace tick plan (2026-12-14), T7.
+        let (viewCodexUnusedSession, _) = makeCodexUnusedSessionPopover(expandsDetails: false)
+        let (viewCodexUnusedSessionDetails, _) = makeCodexUnusedSessionPopover(expandsDetails: true)
+        let (viewPaceTickEnds, _) = makePaceTickEndsPopover()
+        let (viewPaceTickOverWarningFills, _) = makePaceTickOverWarningFillsPopover()
+        let (viewShowcaseHighContrast, _) = makeShowcasePopover()
 
         return [
             PopoverScenario(filename: "popover_two_pools.png", view: viewTwoPools),
@@ -1484,7 +1492,17 @@ public enum RenderProbe {
             PopoverScenario(filename: "popover_antigravity_chained_beside_rolling_details.png", view: viewAntigravityChainedBesideRollingDetails, scrollToBottom: true),
             PopoverScenario(filename: "popover_antigravity_all_unused.png", view: viewAntigravityAllUnused),
             PopoverScenario(filename: "popover_antigravity_untouched_3p.png", view: viewAntigravityUntouched3p),
-            PopoverScenario(filename: "popover_antigravity_untouched_3p_details.png", view: viewAntigravityUntouched3pDetails, scrollToBottom: true)
+            PopoverScenario(filename: "popover_antigravity_untouched_3p_details.png", view: viewAntigravityUntouched3pDetails, scrollToBottom: true),
+            PopoverScenario(filename: "popover_codex_unused_session.png", view: viewCodexUnusedSession),
+            PopoverScenario(filename: "popover_codex_unused_session_details.png", view: viewCodexUnusedSessionDetails, scrollToBottom: true),
+            PopoverScenario(filename: "popover_pace_tick_ends.png", view: viewPaceTickEnds),
+            PopoverScenario(filename: "popover_pace_tick_over_warning_fills.png", view: viewPaceTickOverWarningFills),
+            // The probe applies an override to both its passes, so each writes two identical files. It does not set
+            // SwiftUI's colorSchemeContrast, so these check AppKit's colours only (Neon, plan review B7).
+            PopoverScenario(filename: "popover_showcase_high_contrast_light.png", view: viewShowcaseHighContrast,
+                            appearanceOverride: NSAppearance(named: .accessibilityHighContrastAqua)),
+            PopoverScenario(filename: "popover_showcase_high_contrast_dark.png", view: viewShowcaseHighContrast,
+                            appearanceOverride: NSAppearance(named: .accessibilityHighContrastDarkAqua))
         ] + makeFieldNotesCheckpointScenarios()
     }
 
@@ -1524,7 +1542,8 @@ public enum RenderProbe {
                     // Claude's windows are always dated. An untouched one has no reset to move, so it stays.
                     guard let reset = window.resetsAt else { return window }
                     return UsageWindow(id: window.id, pool: window.pool, period: window.period, displayLabel: window.displayLabel,
-                                       used: window.used, resetsAt: window.period == .session ? now : reset, semantics: window.semantics)
+                                       used: window.used, resetsAt: window.period == .session ? now : reset, semantics: window.semantics,
+                                       length: window.length)
                 }
                 states[.claude] = ProviderState(lastGood: ProviderSnapshot(provider: .claude,
                     reading: ProviderReading(windows: windows, pools: snapshot.pools), source: snapshot.source,
@@ -1790,7 +1809,8 @@ public enum RenderProbe {
         readAt: Date? = nil,
         weeklyResetsAt: Date? = nil,
         sessionUsed: Double? = nil,
-        sessionResetsAt: Date? = nil
+        sessionResetsAt: Date? = nil,
+        sessionResetAfterSeconds: Int = 0
     ) -> ProviderSnapshot {
         let resetAtUnix = Int64((weeklyResetsAt ?? now.addingTimeInterval(86400 * 3)).timeIntervalSince1970)
         let primaryWindow: String
@@ -1800,7 +1820,7 @@ public enum RenderProbe {
             primaryWindow = """
             "primary_window": {
               "limit_window_seconds": 18000,
-              "reset_after_seconds": 0,
+              "reset_after_seconds": \(sessionResetAfterSeconds),
               "reset_at": \(sessionResetUnix),
               "used_percent": \(Int(sessionUsed))
             }
@@ -2082,6 +2102,65 @@ public enum RenderProbe {
         return (SingleProviderPopoverView(model: statusItem), statusItem)
     }
 
+    /// Pace tick plan (2026-12-14), T7: a Codex card whose 5-hour window nobody has used, beside a started week. Codex
+    /// rolls an unused window's reset forward on every read, so it shows as rolling: no reset line and no tick.
+    public static func makeCodexUnusedSessionPopover(
+        now: Date = fixtureCapturedAt,
+        expandsDetails: Bool
+    ) -> (SingleProviderPopoverView, CoordinatorStatusItem) {
+        let (statusItem, _, _) = makeHarness(now: now, pinned: [.codex])
+        let codex = makeCodexSnapshot(
+            now: now, weeklyUsed: 33.0, readAt: now, weeklyResetsAt: now.addingTimeInterval(86400 * 5 + 3600 * 6),
+            sessionUsed: 0.0, sessionResetsAt: now.addingTimeInterval(18_000), sessionResetAfterSeconds: 18_000
+        )
+        statusItem.updateUI(states: [.codex: ProviderState(lastGood: codex, status: .live)])
+        if expandsDetails {
+            statusItem.toggleResetTimesExpanded(provider: .codex)
+        }
+        return (SingleProviderPopoverView(model: statusItem), statusItem)
+    }
+
+    /// Pace tick plan (2026-12-14), T7: ticks at both ends. Claude's session resets in a minute, under the 142 s that
+    /// puts the tick's centre less than 1 pt from the left of a 126.5 pt bar, so the left clamp holds it. Codex's week
+    /// has its whole length left (less the fixture's 0.631 s, which the source's whole seconds drop), so the right
+    /// clamp holds it (Neon, stage review S1).
+    public static func makePaceTickEndsPopover(now: Date = fixtureCapturedAt) -> (SingleProviderPopoverView, CoordinatorStatusItem) {
+        let (statusItem, _, _) = makeHarness(now: now, pinned: [.claude, .codex])
+        let claude = makeClaudeSnapshot(
+            now: now, sessionUsed: 28.0, weeklyUsed: 41.0,
+            sessionResetsAt: now.addingTimeInterval(60), weeklyResetsAt: now.addingTimeInterval(86400 * 4)
+        )
+        let codex = makeCodexSnapshot(
+            now: now, weeklyUsed: 2.0, readAt: now, weeklyResetsAt: now.addingTimeInterval(604_800),
+            sessionUsed: 12.0, sessionResetsAt: now.addingTimeInterval(3 * 3600)
+        )
+        statusItem.updateUI(states: [
+            .claude: ProviderState(lastGood: claude, status: .live),
+            .codex: ProviderState(lastGood: codex, status: .live)
+        ])
+        return (SingleProviderPopoverView(model: statusItem), statusItem)
+    }
+
+    /// Pace tick plan (2026-12-14), T7: ticks over amber and red fills, so the gap is checked on the warning colours.
+    /// Each tick sits inside its fill: Claude's session 30% left (amber) with 10% of its time left, its week 10% left
+    /// (red) with 5%, Codex's session 25% left (amber) with 20%, its week 12% left (red) with 6%.
+    public static func makePaceTickOverWarningFillsPopover(now: Date = fixtureCapturedAt) -> (SingleProviderPopoverView, CoordinatorStatusItem) {
+        let (statusItem, _, _) = makeHarness(now: now, pinned: [.claude, .codex])
+        let claude = makeClaudeSnapshot(
+            now: now, sessionUsed: 70.0, weeklyUsed: 90.0,
+            sessionResetsAt: now.addingTimeInterval(1_800), weeklyResetsAt: now.addingTimeInterval(30_240)
+        )
+        let codex = makeCodexSnapshot(
+            now: now, weeklyUsed: 88.0, readAt: now, weeklyResetsAt: now.addingTimeInterval(36_288),
+            sessionUsed: 75.0, sessionResetsAt: now.addingTimeInterval(3_600)
+        )
+        statusItem.updateUI(states: [
+            .claude: ProviderState(lastGood: claude, status: .live),
+            .codex: ProviderState(lastGood: codex, status: .live)
+        ])
+        return (SingleProviderPopoverView(model: statusItem), statusItem)
+    }
+
     private static func recordSample(
         to sampleLog: FileUsageSampleLog,
         provider: ProviderID,
@@ -2334,7 +2413,8 @@ public enum RenderProbe {
                 period: .session,
                 displayLabel: "Session",
                 used: try! Percentage(used: 45),
-                resetsAt: now.addingTimeInterval(3600)
+                resetsAt: now.addingTimeInterval(3600),
+                length: 5 * 60 * 60
             )
             let zetaSnap = ProviderSnapshot(
                 provider: zetaID,
@@ -2397,10 +2477,10 @@ public enum RenderProbe {
             let codexSnap = makeCodexSnapshot(now: now, weeklyUsed: 35.0)
             let agSnap = makeAntigravitySnapshot(now: now, gemini5hUsed: 25.0, geminiWeeklyUsed: 35.0)
 
-            let winD = UsageWindow(id: try! WindowID(validating: "spark.win"), pool: poolD, period: .session, displayLabel: "Session", used: try! Percentage(used: 20), resetsAt: now.addingTimeInterval(3600))
+            let winD = UsageWindow(id: try! WindowID(validating: "spark.win"), pool: poolD, period: .session, displayLabel: "Session", used: try! Percentage(used: 20), resetsAt: now.addingTimeInterval(3600), length: 5 * 60 * 60)
             let snapD = ProviderSnapshot(provider: pD, reading: ProviderReading(windows: [winD], pools: []), source: descD.source, sourceDisplayName: "Spark", readAt: t1)
 
-            let winE = UsageWindow(id: try! WindowID(validating: "copilot.win"), pool: poolE, period: .weekly, displayLabel: "Weekly", used: try! Percentage(used: 55), resetsAt: now.addingTimeInterval(86400 * 3))
+            let winE = UsageWindow(id: try! WindowID(validating: "copilot.win"), pool: poolE, period: .weekly, displayLabel: "Weekly", used: try! Percentage(used: 55), resetsAt: now.addingTimeInterval(86400 * 3), length: 7 * 24 * 60 * 60)
             let snapE = ProviderSnapshot(provider: pE, reading: ProviderReading(windows: [winE], pools: []), source: descE.source, sourceDisplayName: "Copilot", readAt: t2)
 
             for t in [t1, t2] {
@@ -2446,7 +2526,8 @@ public enum RenderProbe {
                 period: .session,
                 displayLabel: "Session",
                 used: try Percentage(used: 28),
-                resetsAt: now.addingTimeInterval(3600)
+                resetsAt: now.addingTimeInterval(3600),
+                length: 5 * 60 * 60
             )
             for hoursAgo in stride(from: 1.0, through: 40.0, by: 0.5) {
                 let t = now.addingTimeInterval(-hoursAgo * 3600)
@@ -2812,7 +2893,8 @@ public enum RenderProbe {
                 period: .session,
                 displayLabel: "Session",
                 used: try! Percentage(used: 45),
-                resetsAt: now.addingTimeInterval(3600)
+                resetsAt: now.addingTimeInterval(3600),
+                length: 5 * 60 * 60
             )
             let zetaSnap = ProviderSnapshot(
                 provider: zetaID,
@@ -2863,7 +2945,8 @@ public enum RenderProbe {
                 period: .session,
                 displayLabel: "Session",
                 used: try! Percentage(used: 28),
-                resetsAt: now.addingTimeInterval(3600)
+                resetsAt: now.addingTimeInterval(3600),
+                length: 5 * 60 * 60
             )
             let snapSpark = ProviderSnapshot(
                 provider: pSpark,
@@ -2924,10 +3007,10 @@ public enum RenderProbe {
             let codexSnap = makeCodexSnapshot(now: now, weeklyUsed: 35.0)
             let agSnap = makeAntigravitySnapshot(now: now, gemini5hUsed: 25.0, geminiWeeklyUsed: 35.0)
 
-            let winD = UsageWindow(id: try! WindowID(validating: "spark.win"), pool: poolD, period: .session, displayLabel: "Session", used: try! Percentage(used: 20), resetsAt: now.addingTimeInterval(3600))
+            let winD = UsageWindow(id: try! WindowID(validating: "spark.win"), pool: poolD, period: .session, displayLabel: "Session", used: try! Percentage(used: 20), resetsAt: now.addingTimeInterval(3600), length: 5 * 60 * 60)
             let snapD = ProviderSnapshot(provider: pD, reading: ProviderReading(windows: [winD], pools: []), source: descD.source, sourceDisplayName: "Spark", readAt: t1)
 
-            let winE = UsageWindow(id: try! WindowID(validating: "copilot.win"), pool: poolE, period: .weekly, displayLabel: "Weekly", used: try! Percentage(used: 55), resetsAt: now.addingTimeInterval(86400 * 3))
+            let winE = UsageWindow(id: try! WindowID(validating: "copilot.win"), pool: poolE, period: .weekly, displayLabel: "Weekly", used: try! Percentage(used: 55), resetsAt: now.addingTimeInterval(86400 * 3), length: 7 * 24 * 60 * 60)
             let snapE = ProviderSnapshot(provider: pE, reading: ProviderReading(windows: [winE], pools: []), source: descE.source, sourceDisplayName: "Copilot", readAt: t2)
 
             for t in [t1, t2] {
@@ -3464,7 +3547,8 @@ public enum RenderProbe {
             period: .session,
             displayLabel: "5h",
             used: try! Percentage(used: sessionUsed),
-            resetsAt: now.addingTimeInterval(3600)
+            resetsAt: now.addingTimeInterval(3600),
+            length: 5 * 60 * 60
         )
         let reading = ProviderReading(
             windows: [window],
@@ -3883,7 +3967,8 @@ public enum RenderProbe {
             displayLabel: "5h",
             used: try! Percentage(used: 50.0),
             resetsAt: now.addingTimeInterval(-60),
-            semantics: .fixedBoundary
+            semantics: .fixedBoundary,
+            length: 5 * 60 * 60
         )
         let snapshot = ProviderSnapshot(
             provider: .antigravity,

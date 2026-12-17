@@ -445,6 +445,7 @@ final class AntigravityForceRefreshTests: XCTestCase {
 
     func test1_RequestBoundary_MakeRequestWithCachedBodyIsByteIdenticalToFixedRequestBodyData() throws {
         let req = try AntigravityLoopbackHTTPClient.makeRequest(
+            scheme: .https,
             port: 50001,
             path: "/test",
             csrfToken: nil,
@@ -455,6 +456,7 @@ final class AntigravityForceRefreshTests: XCTestCase {
 
     func test1_RequestBoundary_MakeRequestWithForcedBodyHasForceRefreshTrue() throws {
         let req = try AntigravityLoopbackHTTPClient.makeRequest(
+            scheme: .https,
             port: 50001,
             path: "/test",
             csrfToken: nil,

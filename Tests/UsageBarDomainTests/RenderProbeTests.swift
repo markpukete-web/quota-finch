@@ -79,6 +79,9 @@ final class RenderProbeTests: XCTestCase {
             "popover_antigravity_all_unused",
             "popover_antigravity_untouched_3p",
             "popover_antigravity_untouched_3p_details",
+            "popover_codex_unused_session", "popover_codex_unused_session_details", "popover_pace_tick_ends",
+            "popover_pace_tick_over_warning_fills",
+            "popover_showcase_high_contrast_light", "popover_showcase_high_contrast_dark",
             "popover_history_24h", "popover_history_7d", "popover_history_30d",
             "popover_history_30d_all_lines", "popover_history_recording_since",
             "popover_history_empty_provider", "popover_history_five_providers_top",
@@ -118,7 +121,7 @@ final class RenderProbeTests: XCTestCase {
         let settingsFiles = settingsBaseNames.flatMap { ["\($0)-dark.png", "\($0)-light.png"] }
         let expectedFiles = iconFiles + aboutFiles + popoverFiles + settingsFiles
 
-        XCTAssertEqual(expectedFiles.count, 210)
+        XCTAssertEqual(expectedFiles.count, 222)
         for file in expectedFiles {
             let fileURL = tempDir.appendingPathComponent(file)
             XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path), "Expected \(file) to exist")

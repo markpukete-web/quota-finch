@@ -120,8 +120,21 @@ private final class FakeProtectionSpace: URLProtectionSpace, @unchecked Sendable
         XCTAssertEqual(jsonObject["ideVersion"], "unknown")
     }
 
+    /// T4. No system or PAC proxy may carry a loopback request. Over plain HTTP a proxy would see the CSRF token
+    /// (plan 2026-12-17-agy-child-plain-http.md, review A1).
+    func testSessionConfigurationUsesNoProxyAndKeepsItsLimits() {
+        let config = AntigravityLoopbackHTTPClient.makeSessionConfiguration()
+        XCTAssertNotNil(config.connectionProxyDictionary, "nil means the system proxy settings apply")
+        XCTAssertEqual(config.connectionProxyDictionary?.count, 0)
+        XCTAssertNil(config.urlCache)
+        XCTAssertNil(config.urlCredentialStorage)
+        XCTAssertNil(config.httpCookieStorage)
+        XCTAssertEqual(config.timeoutIntervalForRequest, 3.0)
+        XCTAssertEqual(config.timeoutIntervalForResource, 3.0)
+    }
+
     func testPortValidationRejectsInvalidPorts() async throws {
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         let csrf = SecretString("token_123")
 
         // Port 0
@@ -190,7 +203,7 @@ private final class FakeProtectionSpace: URLProtectionSpace, @unchecked Sendable
 
     func testSentinelSecretNeverAppearsInErrorDescriptions() async {
         let sentinelToken = "SUPER_SECRET_CSRF_SENTINEL_CLIENT_TEST_998877"
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
 
         do {
             // Port not running
@@ -1013,7 +1026,7 @@ private final class FakeProtectionSpace: URLProtectionSpace, @unchecked Sendable
     }
 
     func testProductionDefaultPostExecutorInitialisation() async {
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         // Calling with invalid port verifies production initializer is wired and executes pre-flight checks
         do {
             _ = try await client.probeGetUnleashData(port: 0, csrfToken: nil)

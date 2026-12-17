@@ -68,7 +68,8 @@ public final class AntigravityUsageReader: UsageReader, Sendable {
     public static let geminiPoolID = try! QuotaPool(validating: "gemini")
 
     public let descriptor: ReaderDescriptor
-    private let sources: [any AntigravitySource]
+    // Internal, not private: ProductionGraphTests checks which loopback client each Antigravity path got.
+    let sources: [any AntigravitySource]
 
     public static let defaultDescriptor = try! ReaderDescriptor(
         provider: .antigravity,

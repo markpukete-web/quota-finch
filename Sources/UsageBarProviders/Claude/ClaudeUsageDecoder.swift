@@ -475,6 +475,11 @@ public enum ClaudeUsageDecoder {
         return formatter.date(from: value)
     }
 
+    // Claude sends no window length. Its window names carry it: `five_hour` and `seven_day`, and every scoped window
+    // is weekly. Used only for the popover's pace tick (plan 2026-12-14-pace-tick-and-codex-untouched.md, D3).
+    static let fiveHourLength: TimeInterval = 5 * 60 * 60
+    static let sevenDayLength: TimeInterval = 7 * 24 * 60 * 60
+
     public static func makeWindow(id: String, used: Percentage, resetsAt: Date) throws -> UsageWindow {
         if id == fiveHourWindowID.rawValue {
             return UsageWindow(
@@ -483,7 +488,8 @@ public enum ClaudeUsageDecoder {
                 period: .session,
                 displayLabel: "5h",
                 used: used,
-                resetsAt: resetsAt
+                resetsAt: resetsAt,
+                length: fiveHourLength
             )
         } else if id == sevenDayWindowID.rawValue {
             return UsageWindow(
@@ -492,7 +498,8 @@ public enum ClaudeUsageDecoder {
                 period: .weekly,
                 displayLabel: "7d",
                 used: used,
-                resetsAt: resetsAt
+                resetsAt: resetsAt,
+                length: sevenDayLength
             )
         } else {
             throw ReadFailure.unsupportedPayload("Unknown Claude window ID")
@@ -538,7 +545,8 @@ public enum ClaudeUsageDecoder {
             period: .weekly,
             displayLabel: "7d",
             used: used,
-            resetsAt: resetsAt
+            resetsAt: resetsAt,
+            length: sevenDayLength
         )
     }
 

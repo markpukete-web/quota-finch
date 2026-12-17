@@ -459,6 +459,54 @@ final class ProductionGraphTests: XCTestCase {
         ])
     }
 
+    /// T6 of plan docs/superpowers/plans/2026-12-16-codex-d1-miss-record.md. The production graph hands the Codex
+    /// reader a closure that writes the `[CODEX-D1]` line to the runtime diagnostics, and the read is still stored.
+    func testRefreshCodexLogsTheD1LineThroughRuntimeDiagnostics() async throws {
+        let clock = TestWallClock(Date(timeIntervalSince1970: 1_700_000_000))
+        let cred = CodexCredentialObservation(
+            accessToken: SecretString("test-access-token"),
+            accountID: SecretString("acc_synthetic_test_account_0001"),
+            authMode: "chatgpt"
+        )
+        let body = Data(#"""
+        {"rate_limit": {"allowed": true, "limit_reached": false, "primary_window": {"used_percent": 0, "limit_window_seconds": 18000, "reset_after_seconds": 17999, "reset_at": 1700017999}, "secondary_window": {"used_percent": 30, "limit_window_seconds": 604800, "reset_after_seconds": 291654, "reset_at": 1700291654}}, "code_review_rate_limit": null, "additional_rate_limits": null}
+        """#.utf8)
+        let snapshotStore = InMemoryProviderSnapshotStore()
+        let sampleLog = InMemoryUsageSampleLog()
+        let diagnostics = GraphFakeRuntimeDiagnostics()
+
+        let graph = try ProductionGraph(
+            codexCredentialSource: GraphFakeCodexCredentialSource(credential: cred),
+            codexTransport: GraphFakeCodexTransport(response: CodexUsageResponse(status: 200, body: body)),
+            agyComposition: .disabled,
+            stateStore: InMemoryProviderStateStore(),
+            snapshotCache: snapshotStore,
+            sampleLog: sampleLog,
+            wallClock: clock,
+            sleeper: TestSleeper(),
+            diagnostics: diagnostics
+        )
+
+        await graph.coordinator.refresh(ProviderID.codex, intent: .scheduled)
+
+        XCTAssertEqual(diagnostics.infoMessages.filter { $0.hasPrefix("[CODEX-D1]") }, [
+            "[CODEX-D1] primary_window used_percent=0 reset_after_seconds=17999 json_reset_after_seconds=17999 "
+                + "limit_window_seconds=18000 reset_at=1700017999 semantics=fixedBoundary; "
+                + "secondary_window used_percent=30 reset_after_seconds=291654 json_reset_after_seconds=291654 "
+                + "limit_window_seconds=604800 reset_at=1700291654 semantics=fixedBoundary"
+                + " received_at=1700000000.000",
+        ])
+        let snapshot = try XCTUnwrap(snapshotStore.load(ProviderID.codex))
+        let primary = try XCTUnwrap(snapshot.windows.first { $0.id.rawValue == "codex.primary" })
+        XCTAssertEqual(primary.used, .zero)
+        XCTAssertEqual(primary.semantics, .fixedBoundary)
+        // The live check pairs the line with the history sample, so the sample must hold the same windows.
+        let samples = sampleLog.samples.filter { $0.provider == ProviderID.codex }
+        XCTAssertEqual(samples.count, 1)
+        XCTAssertEqual(samples.first?.outcome, UsageSample.liveOutcome)
+        XCTAssertEqual(samples.first?.snapshot, snapshot)
+    }
+
     func testGraphRegistersAntigravityWithFreeCostAndCorrectSource() throws {
         let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
         let clock = TestWallClock(fixedNow)
@@ -480,6 +528,50 @@ final class ProductionGraphTests: XCTestCase {
         XCTAssertEqual(antigravityDesc.cost, .free)
         XCTAssertEqual(antigravityDesc.pollInterval, 300)
         XCTAssertEqual(antigravityDesc.minimumInterval, 5)
+    }
+
+    // MARK: - Plain HTTP for Quota Finch's own agy child (plan 2026-12-17-agy-child-plain-http.md)
+
+    private func antigravityClients(
+        of graph: ProductionGraph
+    ) throws -> (child: any AntigravityLoopbackClient, editor: any AntigravityLoopbackClient) {
+        let reader = try XCTUnwrap(graph.registry.readers[ProviderID.antigravity] as? AntigravityUsageReader)
+        let editorSource = try XCTUnwrap(reader.sources.compactMap { $0 as? AntigravityLoopbackSource }.first)
+        return (graph.agySupervisor.loopbackClient, editorSource.loopbackClient)
+    }
+
+    /// T3a. With nothing injected, the child gets plain HTTP (`agy` 1.5.32) and the editor's source keeps HTTPS.
+    func testGraphGivesAgyChildPlainHTTPAndEditorSourceHTTPS() throws {
+        let graph = try ProductionGraph(
+            agyComposition: makeFakeAgyComposition(),
+            stateStore: InMemoryProviderStateStore(),
+            snapshotCache: InMemoryProviderSnapshotStore(),
+            sampleLog: InMemoryUsageSampleLog(),
+            wallClock: TestWallClock(Date(timeIntervalSince1970: 1_700_000_000)),
+            diagnostics: GraphFakeRuntimeDiagnostics()
+        )
+
+        let clients = try antigravityClients(of: graph)
+        XCTAssertEqual((clients.child as? AntigravityLoopbackHTTPClient)?.scheme, .http)
+        XCTAssertEqual((clients.editor as? AntigravityLoopbackHTTPClient)?.scheme, .https)
+    }
+
+    /// T3b. A client injected for the editor reaches the editor's source only. The child keeps its own `.http` client.
+    func testInjectedAntigravityClientNeverReachesAgyChild() throws {
+        let injected = GraphFakeAntigravityLoopbackClient()
+        let graph = try ProductionGraph(
+            antigravityLoopbackClient: injected,
+            agyComposition: makeFakeAgyComposition(),
+            stateStore: InMemoryProviderStateStore(),
+            snapshotCache: InMemoryProviderSnapshotStore(),
+            sampleLog: InMemoryUsageSampleLog(),
+            wallClock: TestWallClock(Date(timeIntervalSince1970: 1_700_000_000)),
+            diagnostics: GraphFakeRuntimeDiagnostics()
+        )
+
+        let clients = try antigravityClients(of: graph)
+        XCTAssertEqual((clients.child as? AntigravityLoopbackHTTPClient)?.scheme, .http)
+        XCTAssertTrue(clients.editor as AnyObject === injected)
     }
 
     func testRefreshAntigravityWithFakeCapabilitiesPersistsFourDecoderWindows() async throws {
@@ -1118,6 +1210,13 @@ final class ProductionGraphTests: XCTestCase {
 
         final class D4DiagnosticLoopbackClient: AntigravityLoopbackClient, @unchecked Sendable {
             let validJSON: Data
+            private let lock = NSLock()
+            private var _quotaCalls = 0
+            var quotaCalls: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return _quotaCalls
+            }
             init(validJSON: Data) { self.validJSON = validJSON }
             func probeGetUnleashData(port: Int, csrfToken: SecretString?) async throws -> Bool { true }
             func retrieveUserQuotaSummary(port: Int, csrfToken: SecretString?) async throws -> Data {
@@ -1128,6 +1227,9 @@ final class ProductionGraphTests: XCTestCase {
                 csrfToken: SecretString?,
                 onNetworkErrorCode: (@Sendable (Int) -> Void)?
             ) async throws -> Data {
+                lock.lock()
+                _quotaCalls += 1
+                lock.unlock()
                 if port == 50001 {
                     onNetworkErrorCode?(-1004)
                     throw ReadFailure.transport("Connection refused")
@@ -1179,6 +1281,7 @@ final class ProductionGraphTests: XCTestCase {
             antigravityProcessEnumerator: procEnum,
             antigravityPortEnumerator: portEnum,
             antigravityLoopbackClient: loopback,
+            agyChildLoopbackClient: loopback,
             agyComposition: agyComposition,
             stateStore: stateStore,
             snapshotCache: snapshotStore,
@@ -1191,6 +1294,9 @@ final class ProductionGraphTests: XCTestCase {
         } catch {
             // May fail or succeed
         }
+        // The launcher above succeeds, so the child's client sends real requests. Without the fake they would go to
+        // 127.0.0.1:50001 and 50002, and a refused connection there also reports -1004 (stage review S1, 17 Dec 2026).
+        XCTAssertGreaterThan(loopback.quotaCalls, 0, "The child must use the injected fake, not a real client")
         procEnum.alive = false
         await graph.agySupervisor.shutdown()
 

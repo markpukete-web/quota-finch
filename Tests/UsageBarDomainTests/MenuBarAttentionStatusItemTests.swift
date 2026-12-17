@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import XCTest
 import os
 @testable import UsageBarDomain
@@ -474,5 +475,81 @@ private final class UncancellableSleeper: Sleeper {
     func releaseOldest() {
         let oldest = waiting.withLock { $0.isEmpty ? nil : $0.removeFirst() }
         oldest?.resume()
+    }
+}
+
+// MARK: - The popover's redraw at a reset, a clock change and a wake (pace tick plan, T5, D6 amended)
+
+/// The popover's body reads the clock itself, so a published change is all it needs to bring its reset lines,
+/// "Resetting…" slot, age and pace ticks up to date. `refreshAttention()` publishes at all three events through its
+/// `currentAccessibility` set. The window is an ordinary one at 30% used, so the icon's label does not change at the
+/// reset: the set must publish an unchanged value (Neon, stage review S5). Each event must publish with no read: the
+/// gate stays closed or no read is due, and the reader's count stays 0.
+/// Plan: docs/superpowers/plans/2026-12-14-pace-tick-and-codex-untouched.md.
+extension MenuBarAttentionStatusItemTests {
+    private func claudeAtThirtyPercent(resetsIn: TimeInterval) throws -> ProviderState {
+        try state(.claude, [
+            window(.claude, "s", 30, resetsIn: resetsIn),
+            window(.claude, "w", 35, period: .weekly, resetsIn: 86_400),
+        ])
+    }
+
+    private func countRedraws(of item: CoordinatorStatusItem) -> (subscription: AnyCancellable, count: OSAllocatedUnfairLock<Int>) {
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        return (item.objectWillChange.sink { _ in count.withLock { $0 += 1 } }, count)
+    }
+
+    private func claudeRows(_ item: CoordinatorStatusItem) -> [CoordinatorStatusItem.DisplayRow] {
+        item.popoverProviders().first { $0.provider == .claude }?.coreWindows ?? []
+    }
+
+    private func isResetting(_ row: CoordinatorStatusItem.DisplayRow) -> Bool {
+        if case .resetting = row { return true }
+        return false
+    }
+
+    func testAResetPublishesARedrawAndTheRowShowsResetting() async throws {
+        let item = try makeItem([.claude])
+        item.updateUI(states: [.claude: try claudeAtThirtyPercent(resetsIn: 600)])
+        await waitUntil("the deadline's sleep") { self.sleeper.pendingCount == 1 }
+        XCTAssertFalse(claudeRows(item).contains(where: isResetting))
+        let labelBefore = item.currentAccessibility
+        let redraws = countRedraws(of: item)
+
+        clock.advance(by: 600)
+        sleeper.advance(by: .seconds(600))
+        await waitUntil("the redraw at the reset") { redraws.count.withLock { $0 } > 0 }
+        XCTAssertEqual(item.currentAccessibility, labelBefore, "the icon's label did not change, so only the set redraws")
+        XCTAssertTrue(claudeRows(item).contains(where: isResetting), "the rebuilt rows show the window as resetting")
+        XCTAssertEqual(readers[.claude]!.readCount, 0, "the reset started no read")
+        redraws.subscription.cancel()
+    }
+
+    func testAClockChangePublishesARedraw() async throws {
+        let item = try makeItem([.claude])
+        item.updateUI(states: [.claude: try claudeAtThirtyPercent(resetsIn: 600)])
+        await waitUntil("the deadline's sleep") { self.sleeper.pendingCount == 1 }
+        let redraws = countRedraws(of: item)
+
+        clock.advance(by: 120)
+        appCenter.post(name: .NSSystemClockDidChange, object: nil)
+        await waitUntil("the redraw at the clock change") { redraws.count.withLock { $0 } > 0 }
+        XCTAssertEqual(readers[.claude]!.readCount, 0)
+        redraws.subscription.cancel()
+    }
+
+    /// The gate is closed, so the wake's recovery read is refused and publishes nothing: only the wake's own refresh
+    /// can redraw. That refused case is the one this redraw is for (Neon, plan review F6).
+    func testAWakeWhoseReadIsRefusedPublishesARedraw() async throws {
+        let item = try makeItem([.claude], readsAllowed: false)
+        item.updateUI(states: [.claude: try claudeAtThirtyPercent(resetsIn: 600)])
+        await waitUntil("the deadline's sleep") { self.sleeper.pendingCount == 1 }
+        let redraws = countRedraws(of: item)
+
+        clock.advance(by: 120)
+        workspaceCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        await waitUntil("the redraw at the wake") { redraws.count.withLock { $0 } > 0 }
+        XCTAssertEqual(readers[.claude]!.readCount, 0)
+        redraws.subscription.cancel()
     }
 }

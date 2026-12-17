@@ -31,7 +31,8 @@ public final class AntigravityLoopbackSource: AntigravitySource, Sendable {
     public let sourceDisplayName: String
     private let processEnumerator: any ProcessEnumerator
     private let portEnumerator: any ListeningPortEnumerator
-    private let loopbackClient: any AntigravityLoopbackClient
+    // Internal, not private: ProductionGraphTests checks which loopback client each Antigravity path got.
+    let loopbackClient: any AntigravityLoopbackClient
     private let discoveryFileReader: AntigravityDiscoveryFileReader
     private let sleeper: any Sleeper
     private let executablePaths: [String]

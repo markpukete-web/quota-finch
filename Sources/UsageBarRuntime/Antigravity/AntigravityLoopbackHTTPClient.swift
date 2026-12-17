@@ -3,6 +3,23 @@ import UsageBarDomain
 import UsageBarProviders
 
 public final class AntigravityLoopbackHTTPClient: AntigravityLoopbackClient, Sendable {
+    /// Which scheme the client speaks to `127.0.0.1`.
+    ///
+    /// `agy` 1.5.32 (16 Dec 2026) serves its language server on one plain HTTP port. Versions up to 1.5.30 also opened
+    /// an HTTPS port. Measured on 17 Dec: 1.5.22 answers the quota call over HTTPS on one port and over HTTP on the
+    /// other, and 1.5.32 answers only over HTTP (`scratch/agy-plain-http-2026-12-17/probe/`). So the `agy` child Quota
+    /// Finch starts gets `.http`, on every version. Antigravity.app's `language_server` and the editor's `--hub`
+    /// server keep `.https`, on the port that discovery finds for each (measured 3 Dec, plan
+    /// 2026-12-03-antigravity-editor-discovery-file.md).
+    ///
+    /// TLS here never proved who answered: `ScopedTLSDelegate` accepts any certificate for `127.0.0.1`. The one server
+    /// check is that the port is a `127.0.0.1` listener owned by the expected pid. The CSRF token proves Quota Finch to
+    /// the server, not the other way round. Plan 2026-12-17-agy-child-plain-http.md.
+    public enum Scheme: String, Sendable {
+        case https
+        case http
+    }
+
     public static let unleashPath = "/exa.language_server_pb.LanguageServerService/GetUnleashData"
     public static let quotaPath = "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
     static let fixedRequestBodyData: Data = {
@@ -38,9 +55,15 @@ public final class AntigravityLoopbackHTTPClient: AntigravityLoopbackClient, Sen
 
     private let postExecutor: PostExecutor
 
-    public init() {
+    /// The scheme the production executor uses. A client made with `init(postExecutor:)` builds no URL, so its value
+    /// is not used.
+    public let scheme: Scheme
+
+    public init(scheme: Scheme) {
+        self.scheme = scheme
         self.postExecutor = { port, path, csrfToken, body, onNetworkErrorCode in
             try await Self.performProductionPost(
+                scheme: scheme,
                 port: port,
                 path: path,
                 csrfToken: csrfToken,
@@ -51,6 +74,7 @@ public final class AntigravityLoopbackHTTPClient: AntigravityLoopbackClient, Sen
     }
 
     internal init(postExecutor: @escaping PostExecutor) {
+        self.scheme = .https
         self.postExecutor = postExecutor
     }
 
@@ -161,6 +185,7 @@ public final class AntigravityLoopbackHTTPClient: AntigravityLoopbackClient, Sen
     // MARK: - Core POST Execution
 
     static func makeRequest(
+        scheme: Scheme,
         port: Int,
         path: String,
         csrfToken: SecretString?,
@@ -170,7 +195,7 @@ public final class AntigravityLoopbackHTTPClient: AntigravityLoopbackClient, Sen
             throw ReadFailure.transport("Antigravity port out of range")
         }
 
-        guard let url = URL(string: "https://127.0.0.1:\(port)\(path)") else {
+        guard let url = URL(string: "\(scheme.rawValue)://127.0.0.1:\(port)\(path)") else {
             throw ReadFailure.transport("Invalid loopback URL")
         }
 
@@ -185,21 +210,30 @@ public final class AntigravityLoopbackHTTPClient: AntigravityLoopbackClient, Sen
         return request
     }
 
-    private static func performProductionPost(
-        port: Int,
-        path: String,
-        csrfToken: SecretString?,
-        body: Data,
-        onNetworkErrorCode: (@Sendable (Int) -> Void)? = nil
-    ) async throws -> (status: Int, contentType: String?, data: Data) {
-        let request = try makeRequest(port: port, path: path, csrfToken: csrfToken, body: body)
-
+    static func makeSessionConfiguration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.urlCredentialStorage = nil
         config.httpCookieStorage = nil
         config.timeoutIntervalForRequest = 3.0
         config.timeoutIntervalForResource = 3.0
+        // No system or PAC proxy may carry a loopback request: over plain HTTP it would see the CSRF token and could
+        // answer for the child. Over HTTPS it could only tunnel. Plan 2026-12-17-agy-child-plain-http.md, review A1.
+        config.connectionProxyDictionary = [:]
+        return config
+    }
+
+    private static func performProductionPost(
+        scheme: Scheme,
+        port: Int,
+        path: String,
+        csrfToken: SecretString?,
+        body: Data,
+        onNetworkErrorCode: (@Sendable (Int) -> Void)? = nil
+    ) async throws -> (status: Int, contentType: String?, data: Data) {
+        let request = try makeRequest(scheme: scheme, port: port, path: path, csrfToken: csrfToken, body: body)
+
+        let config = makeSessionConfiguration()
 
         let taskHolder = TaskHolder()
 
@@ -291,6 +325,8 @@ final class TaskHolder: @unchecked Sendable {
     }
 }
 
+/// Also carries the plain-HTTP requests to Quota Finch's own `agy` child, where no trust challenge arrives. Its size
+/// cap, redirect refusal and error-code report apply to both schemes.
 final class ScopedTLSDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let expectedHost = "127.0.0.1"
     let expectedPort: Int

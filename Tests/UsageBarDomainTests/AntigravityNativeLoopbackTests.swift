@@ -32,6 +32,7 @@ private final class LoopbackServer: @unchecked Sendable {
     private(set) var port: Int = 0
     private var _requestCount: Int = 0
     private var _capturedRequests: [CapturedRequest] = []
+    private var _firstReceivedByte: UInt8?
     private var activeConnections: [NWConnection] = []
     private let lock = NSLock()
     private let fixtureJSONData: Data
@@ -51,9 +52,14 @@ private final class LoopbackServer: @unchecked Sendable {
         return _capturedRequests
     }
 
-    init(p12Data: Data, password: String, fixtureJSONData: Data) throws {
-        self.fixtureJSONData = fixtureJSONData
+    /// The first byte any connection delivered, before any parsing. A TLS client hello starts with `0x16`.
+    var firstReceivedByte: UInt8? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _firstReceivedByte
+    }
 
+    convenience init(p12Data: Data, password: String, fixtureJSONData: Data) throws {
         var items: CFArray?
         let options = try memoryOnlyPKCS12ImportOptions(passphrase: password)
         let status = SecPKCS12Import(p12Data as CFData, options as CFDictionary, &items)
@@ -73,8 +79,22 @@ private final class LoopbackServer: @unchecked Sendable {
         sec_protocol_options_set_min_tls_protocol_version(tlsOptions.securityProtocolOptions, .TLSv12)
         sec_protocol_options_set_local_identity(tlsOptions.securityProtocolOptions, identity)
 
-        let tcpOptions = NWProtocolTCP.Options()
-        let params = NWParameters(tls: tlsOptions, tcp: tcpOptions)
+        try self.init(
+            parameters: NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options()),
+            fixtureJSONData: fixtureJSONData
+        )
+    }
+
+    /// No TLS: plain HTTP, as `agy` 1.5.32 serves it (plan 2026-12-17-agy-child-plain-http.md).
+    convenience init(plainTCPFixtureJSONData fixtureJSONData: Data) throws {
+        try self.init(
+            parameters: NWParameters(tls: nil, tcp: NWProtocolTCP.Options()),
+            fixtureJSONData: fixtureJSONData
+        )
+    }
+
+    private init(parameters params: NWParameters, fixtureJSONData: Data) throws {
+        self.fixtureJSONData = fixtureJSONData
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: 0)
 
         let newListener = try NWListener(using: params)
@@ -133,6 +153,18 @@ private final class LoopbackServer: @unchecked Sendable {
             var buffer = accumulatedData
             if let content, !content.isEmpty {
                 buffer.append(content)
+            }
+
+            if let first = buffer.first {
+                self.lock.lock()
+                if self._firstReceivedByte == nil { self._firstReceivedByte = first }
+                self.lock.unlock()
+                // A TLS hello on the plain listener is not HTTP. Ending the connection after the byte is stored fails
+                // the client at once, so a test that awaits the client's failure reads the byte safely.
+                if first == 0x16 {
+                    connection.cancel()
+                    return
+                }
             }
 
             guard !buffer.isEmpty else {
@@ -300,7 +332,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         )
 
         let portEnum = DarwinListeningPortEnumerator(processEnumerator: customProcEnum)
-        let loopbackClient = AntigravityLoopbackHTTPClient()
+        let loopbackClient = AntigravityLoopbackHTTPClient(scheme: .https)
 
         // One hour before earliest reset (2026-08-21T05:29:20Z for gemini-5h) in antigravity-quota-summary.json, so scheduled reads do not force.
         let fixedClock = TestWallClock(ISO8601DateFormatter().date(from: "2026-08-21T04:29:20Z")!)
@@ -376,7 +408,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         )
 
         let portEnum = DarwinListeningPortEnumerator(processEnumerator: customProcEnum)
-        let loopbackClient = AntigravityLoopbackHTTPClient()
+        let loopbackClient = AntigravityLoopbackHTTPClient(scheme: .https)
 
         // One hour before earliest reset (2026-08-21T05:29:20Z for gemini-5h) in antigravity-quota-summary.json, so scheduled reads do not force.
         let fixedClock = TestWallClock(ISO8601DateFormatter().date(from: "2026-08-21T04:29:20Z")!)
@@ -459,7 +491,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         )
 
         let portEnum = DarwinListeningPortEnumerator(processEnumerator: customProcEnum)
-        let loopbackClient = AntigravityLoopbackHTTPClient()
+        let loopbackClient = AntigravityLoopbackHTTPClient(scheme: .https)
 
         let emptyDir = FileManager.default.temporaryDirectory.appendingPathComponent("native-loopback-empty-\(UUID().uuidString)")
         let source = AntigravityLoopbackSource(
@@ -536,7 +568,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         XCTAssertEqual(chmod(recordURL.path, 0o600), 0)
 
         let portEnum = DarwinListeningPortEnumerator(processEnumerator: customProcEnum)
-        let loopbackClient = AntigravityLoopbackHTTPClient()
+        let loopbackClient = AntigravityLoopbackHTTPClient(scheme: .https)
 
         // One hour before earliest reset (2026-08-21T05:29:20Z for gemini-5h) in antigravity-quota-summary.json, so scheduled reads do not force.
         let fixedClock = TestWallClock(ISO8601DateFormatter().date(from: "2026-08-21T04:29:20Z")!)
@@ -572,7 +604,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         )
         defer { server.stop() }
 
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         let csrf = SecretString("test_csrf_token")
 
         let probeOk = try await client.probeGetUnleashData(port: server.port, csrfToken: csrf)
@@ -618,7 +650,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         )
         defer { server.stop() }
 
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         let csrf = SecretString("test_csrf_token")
 
         do {
@@ -749,7 +781,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         }
         defer { server.stop() }
 
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         do {
             _ = try await client.retrieveUserQuotaSummary(port: server.port, csrfToken: SecretString("tok"))
             XCTFail("Expected invalidPayload Content-Type error")
@@ -771,7 +803,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         }
         defer { server.stop() }
 
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         do {
             _ = try await client.retrieveUserQuotaSummary(port: server.port, csrfToken: SecretString("tok"))
             XCTFail("Expected invalidPayload error")
@@ -795,7 +827,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         }
         defer { server.stop() }
 
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         do {
             _ = try await client.retrieveUserQuotaSummary(port: server.port, csrfToken: SecretString("tok"))
             XCTFail("Expected invalidPayload for > 1 MiB response")
@@ -853,7 +885,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
             }))
         }
 
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         do {
             _ = try await client.retrieveUserQuotaSummary(port: server.port, csrfToken: SecretString("tok"))
             XCTFail("Expected invalidPayload for > 1 MiB response")
@@ -879,7 +911,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
             return (status: 200, contentType: "application/json", body: Data("{}".utf8))
         }
 
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         let start = Date()
         do {
             _ = try await client.retrieveUserQuotaSummary(port: server.port, csrfToken: SecretString("tok"))
@@ -907,7 +939,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
             return (status: 200, contentType: "application/json", body: Data("{}".utf8))
         }
 
-        let client: any AntigravityLoopbackClient = AntigravityLoopbackHTTPClient()
+        let client: any AntigravityLoopbackClient = AntigravityLoopbackHTTPClient(scheme: .https)
         final class CodeBox: @unchecked Sendable {
             private var codes: [Int] = []
             private let lock = NSLock()
@@ -956,7 +988,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         }
         defer { server.stop() }
 
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         do {
             _ = try await client.retrieveUserQuotaSummary(port: server.port, csrfToken: SecretString("tok"))
             XCTFail("Expected invalidPayload for depth > 10 JSON")
@@ -978,7 +1010,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         }
         defer { server.stop() }
 
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         do {
             _ = try await client.retrieveUserQuotaSummary(port: server.port, csrfToken: SecretString("tok"))
             XCTFail("Expected transport error")
@@ -1002,7 +1034,7 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         }
         defer { server.stop() }
 
-        let client = AntigravityLoopbackHTTPClient()
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
         let task = Task {
             try await client.retrieveUserQuotaSummary(port: server.port, csrfToken: SecretString("tok"))
         }
@@ -1017,6 +1049,46 @@ final class AntigravityNativeLoopbackTests: XCTestCase {
         } catch is CancellationError {
             // Expected
         }
+    }
+
+    // MARK: - Plain HTTP for Quota Finch's own agy child (plan 2026-12-17-agy-child-plain-http.md)
+
+    /// T1. `agy` 1.5.32 answers only over plain HTTP. The `.http` client reaches a plain listener through the
+    /// production executor and sends the same request the HTTPS client sends.
+    func testPlainHTTPClientReadsQuotaFromPlainListener() async throws {
+        let fixtureData = try loadFixtureJSON()
+        let server = try LoopbackServer(plainTCPFixtureJSONData: fixtureData)
+        defer { server.stop() }
+
+        let client = AntigravityLoopbackHTTPClient(scheme: .http)
+        let data = try await client.retrieveUserQuotaSummary(port: server.port, csrfToken: SecretString("child-nonce"))
+
+        XCTAssertEqual(data, fixtureData)
+        let requests = server.capturedRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.method, "POST")
+        XCTAssertEqual(requests.first?.path, AntigravityLoopbackHTTPClient.quotaPath)
+        XCTAssertEqual(requests.first?.contentType, "application/json")
+        XCTAssertEqual(requests.first?.csrfToken, "child-nonce")
+        XCTAssertEqual(requests.first?.connectVersion, "1")
+        XCTAssertEqual(requests.first?.body, AntigravityLoopbackHTTPClient.fixedRequestBodyData)
+    }
+
+    /// T2. The editor's `.https` client still opens TLS. The assertion is on the byte the listener received, not on the
+    /// client's error, which can be -1200, -1005 or a timeout against a plain listener (agent.log, 17 Dec 2026).
+    func testHTTPSClientSendsTLSHelloToPlainListener() async throws {
+        let fixtureData = try loadFixtureJSON()
+        let server = try LoopbackServer(plainTCPFixtureJSONData: fixtureData)
+        defer { server.stop() }
+
+        let client = AntigravityLoopbackHTTPClient(scheme: .https)
+        do {
+            _ = try await client.retrieveUserQuotaSummary(port: server.port, csrfToken: SecretString("tok"))
+            XCTFail("An HTTPS client must not read from a plain listener")
+        } catch {}
+
+        XCTAssertEqual(server.firstReceivedByte, 0x16, "Expected a TLS handshake record")
+        XCTAssertEqual(server.requestCount, 0)
     }
 
     /// Safe in-memory options test: validates that memoryOnlyPKCS12ImportOptions provides the

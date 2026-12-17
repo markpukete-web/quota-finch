@@ -5,6 +5,7 @@ import UsageBarProviders
 
 public struct SingleProviderPopoverView: View {
     @ObservedObject public var model: CoordinatorStatusItem
+    @Environment(\.displayScale) private var displayScale
     /// Content height budget for the popover (excludes 26 pt NSPopover window chrome).
     public var maxPopoverHeight: CGFloat = 600
 
@@ -601,7 +602,10 @@ public struct SingleProviderPopoverView: View {
             let usedPct = win.used.used
             let valueText = CoordinatorStatusItem.formatRemainingPercentage(win.used)
             let (valNumber, valSuffix) = CoordinatorStatusItem.remainingParts(win.used)
-            let resetLine = CoordinatorStatusItem.resetLine(window: win, now: model.clock.now)
+            // The build's own clock reading, so the reset line and the tick agree with the rows it chose (D5).
+            let resetLine = CoordinatorStatusItem.resetLine(window: win, now: provider.now)
+            let paceFraction = CoordinatorStatusItem.paceTimeLeftFraction(window: win, now: provider.now)
+            let paceText = paceFraction.map(CoordinatorStatusItem.formatPaceTimeLeft)
             let badgeText = UsageColorBand.severityBadgeText(for: usedPct)
             let trackFillWidthFraction = (100.0 - usedPct) / 100.0
 
@@ -615,7 +619,8 @@ public struct SingleProviderPopoverView: View {
                 badgeText: badgeText,
                 resetText: resetLine?.text,
                 resetHelp: resetLine?.help,
-                headerAgeText: provider.headerAgeText
+                headerAgeText: provider.headerAgeText,
+                paceTimeLeft: paceText
             )
 
             VStack(alignment: .leading, spacing: 3) {
@@ -638,21 +643,51 @@ public struct SingleProviderPopoverView: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
 
-                // Gauge track: 6pt height, 3pt cornerRadius
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(trackBg)
-
+                // Gauge track: 6pt height, 3pt cornerRadius. One Canvas draws the track, the fill and the pace tick's
+                // gap, as CodexBar does (`UsageProgressBar.swift:71-74`). SwiftUI's `.compositingGroup` and `.blendMode`
+                // broke CodexBar's status item on macOS 26 (its issue 805), and on 14 Dec 2026 they cut no pixels in
+                // our probe (prototype 2). The gap shows the popover's background each side of the mark, so the mark
+                // keeps its contrast on any fill. Plan: docs/superpowers/plans/2026-12-14-pace-tick-and-codex-untouched.md.
+                let bar = GeometryReader { geo in
+                    let tickX = paceFraction.flatMap {
+                        Self.paceTickX(fraction: $0, barWidth: geo.size.width, barMinX: geo.frame(in: .global).minX,
+                                       scale: displayScale)
+                    }
+                    Canvas { context, size in
+                        let radius = size.height / 2
+                        context.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: radius),
+                                     with: .color(trackBg))
                         if trackFillWidthFraction > 0 {
-                            Capsule()
-                                .fill(gaugeBarColor(for: usedPct))
-                                .frame(width: max(0.0, geo.size.width * trackFillWidthFraction))
+                            let width = max(0, size.width * trackFillWidthFraction)
+                            context.fill(Path(roundedRect: CGRect(x: 0, y: 0, width: width, height: size.height),
+                                              cornerRadius: min(radius, width / 2)),
+                                         with: .color(gaugeBarColor(for: usedPct)))
+                        }
+                        if let tickX {
+                            context.blendMode = .destinationOut
+                            context.fill(Path(CGRect(x: tickX - 2, y: 0, width: 4, height: size.height)), with: .color(.black))
+                            context.blendMode = .normal
+                        }
+                    }
+                    // The mark stands 3 pt above and below the 6 pt bar, past the Canvas, so it is an overlay. Opaque
+                    // `textColor`: `Color.primary` is `labelColor`, which carries its own alpha (Neon, design review F2).
+                    // The app has no localisations, so `.topLeading` is always the Canvas's left.
+                    .overlay(alignment: .topLeading) {
+                        if let tickX {
+                            RoundedRectangle(cornerRadius: 1)
+                                .fill(Color(nsColor: .textColor))
+                                .frame(width: 2, height: 12)
+                                .offset(x: tickX - 1, y: -3)
                         }
                     }
                 }
                 .frame(height: 6)
                 .padding(.vertical, 2)
+                if let paceText {
+                    bar.help(paceText)
+                } else {
+                    bar
+                }
 
                 if win.semantics == .fixedBoundary, let resetText = resetLine?.text {
                     let textView = Text(resetText)
@@ -731,6 +766,22 @@ public struct SingleProviderPopoverView: View {
         return parts.joined(separator: ", ")
     }
 
+    /// Where the pace tick's centre sits on a bar `barWidth` wide whose left edge is at `barMinX` in the window. The
+    /// centre lands on a device pixel of the window, not of the bar, because a bar can start on a half point: the
+    /// right-hand column starts at 275.5 pt, a whole pixel at 2x and half of one at 1x (Neon, stage review S3).
+    /// Unsnapped, the gap ended half a pixel short on one side of every tick (Neon, plan review B1). The centre stays
+    /// at least 1 pt inside each end after snapping, so the 2 pt mark is never cut in half. No tick on a bar under
+    /// 8 pt, where the 4 pt cut would take half the bar.
+    static func paceTickX(fraction: Double, barWidth: CGFloat, barMinX: CGFloat, scale: CGFloat) -> CGFloat? {
+        guard barWidth >= 8 else { return nil }
+        func snapped(_ x: CGFloat, _ rule: FloatingPointRoundingRule) -> CGFloat {
+            ((barMinX + x) * scale).rounded(rule) / scale - barMinX
+        }
+        let lowest = snapped(1, .up)
+        let highest = snapped(barWidth - 1, .down)
+        return min(max(snapped(barWidth * CGFloat(fraction), .toNearestOrAwayFromZero), lowest), highest)
+    }
+
     static func quotaCellAccessibilityLabel(
         providerName: String,
         poolName: String,
@@ -739,7 +790,8 @@ public struct SingleProviderPopoverView: View {
         badgeText: String?,
         resetText: String?,
         resetHelp: String?,
-        headerAgeText: String?
+        headerAgeText: String?,
+        paceTimeLeft: String? = nil
     ) -> String {
         var a11yParts = [providerName, poolName, periodName, spokenPercentText(valueText)]
         if let badge = badgeText {
@@ -750,6 +802,9 @@ public struct SingleProviderPopoverView: View {
         }
         if let help = resetHelp {
             a11yParts.append(help)
+        }
+        if let pace = paceTimeLeft {
+            a11yParts.append(pace)
         }
         if let age = headerAgeText {
             a11yParts.append(age)

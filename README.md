@@ -30,6 +30,17 @@ It dims when a provider that is switched on and has read before has no current r
 A notification says when a window has 15% or less left, weekly windows included, and again when it is used up. Each
 comes once per reset cycle. Settings → General → Notifications turns them off.
 
+## Quota left against time left
+
+A bar whose window resets at a fixed time carries a short upright mark. The mark shows how much of the window's time is
+left, on the same scale as the fill. At the start of a window it sits at the right end. It moves left as the reset
+comes closer. When the fill reaches past the mark, you have more quota left than time. VoiceOver and the bar's tooltip
+give the same figure in words, such as "40% of the window's time left".
+
+A Codex window that nobody has used yet has not started, so Codex moves its reset forward on every read. The app shows
+that window as waiting for use, with no reset time and no mark. Now and then a read still misses such a window and
+shows it with a reset time and a mark, as if it had started.
+
 ## How each provider is read
 
 **Claude.** Choose the source in Settings. From Claude Code, the app reads the `Claude Code-credentials` keychain item

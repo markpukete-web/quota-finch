@@ -223,7 +223,9 @@ public enum AntigravityQuotaDecoder {
             guard (bucket["disabled"] as? Bool) != true else {
                 throw ReadFailure.invalidPayload("Bucket '\(bucketId)' is disabled and has no resetTime")
             }
-            return UsageWindow.untouched(id: windowID, pool: pool, period: period, displayLabel: displayLabel)
+            return UsageWindow.untouched(
+                id: windowID, pool: pool, period: period, displayLabel: displayLabel, length: windowLength(of: period)
+            )
         }
         guard let resetTimeStr = bucket["resetTime"] as? String else {
             throw ReadFailure.invalidPayload("Bucket '\(bucketId)' resetTime is not a string")
@@ -247,13 +249,15 @@ public enum AntigravityQuotaDecoder {
             displayLabel: displayLabel,
             used: usedPercentage,
             resetsAt: resetTime,
-            semantics: semantics
+            semantics: semantics,
+            length: windowLength(of: period)
         )
     }
 }
 
 private extension UsageWindow {
-    /// A dated window with new semantics. The caller passes the reset it has already unwrapped.
+    /// A dated window with new semantics. The caller passes the reset it has already unwrapped. Every other field,
+    /// the length included, is kept: a dropped length would remove the pace tick from every Antigravity window.
     func with(semantics: WindowSemantics, resetsAt: Date) -> UsageWindow {
         UsageWindow(
             id: id,
@@ -262,7 +266,8 @@ private extension UsageWindow {
             displayLabel: displayLabel,
             used: used,
             resetsAt: resetsAt,
-            semantics: semantics
+            semantics: semantics,
+            length: length
         )
     }
 }

@@ -49,6 +49,11 @@ public struct UsageWindow: Hashable, Sendable, Codable {
     /// nil only for an untouched window. See the type's comment.
     public let resetsAt: Date?
     public let semantics: WindowSemantics
+    /// The window's whole length in seconds, as its provider defines it: Codex sends it, Claude and Antigravity name
+    /// it. The popover's pace tick needs it to place the reset on the bar. nil means unknown: a window stored before
+    /// 14 Dec 2026, or one built without it. A nil length draws no tick, and nothing else reads it. Not checked here,
+    /// so `CoordinatorStatusItem.paceTimeLeftFraction` guards it (plan `2026-12-14-pace-tick-and-codex-untouched.md`).
+    public let length: TimeInterval?
 
     public init(
         id: WindowID,
@@ -57,7 +62,8 @@ public struct UsageWindow: Hashable, Sendable, Codable {
         displayLabel: String,
         used: Percentage,
         resetsAt: Date,
-        semantics: WindowSemantics = .fixedBoundary
+        semantics: WindowSemantics = .fixedBoundary,
+        length: TimeInterval? = nil
     ) {
         self.id = id
         self.pool = pool
@@ -66,6 +72,7 @@ public struct UsageWindow: Hashable, Sendable, Codable {
         self.used = used
         self.resetsAt = resetsAt
         self.semantics = semantics
+        self.length = length
     }
 
     /// A window the source reports at 0% with no boundary: nobody has used it, so it has not started. This is
@@ -74,13 +81,14 @@ public struct UsageWindow: Hashable, Sendable, Codable {
         id: WindowID,
         pool: QuotaPool,
         period: QuotaPeriod,
-        displayLabel: String
+        displayLabel: String,
+        length: TimeInterval? = nil
     ) -> UsageWindow {
-        UsageWindow(untouchedID: id, pool: pool, period: period, displayLabel: displayLabel)
+        UsageWindow(untouchedID: id, pool: pool, period: period, displayLabel: displayLabel, length: length)
     }
 
     /// The three values that make a window untouched are set here, not passed in, so no caller can vary them.
-    private init(untouchedID id: WindowID, pool: QuotaPool, period: QuotaPeriod, displayLabel: String) {
+    private init(untouchedID id: WindowID, pool: QuotaPool, period: QuotaPeriod, displayLabel: String, length: TimeInterval?) {
         self.id = id
         self.pool = pool
         self.period = period
@@ -88,10 +96,11 @@ public struct UsageWindow: Hashable, Sendable, Codable {
         self.used = .zero
         self.resetsAt = nil
         self.semantics = .idleRolling
+        self.length = length
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, pool, period, displayLabel, used, resetsAt, semantics
+        case id, pool, period, displayLabel, used, resetsAt, semantics, length
     }
 
     public init(from decoder: Decoder) throws {
@@ -102,6 +111,8 @@ public struct UsageWindow: Hashable, Sendable, Codable {
         self.displayLabel = try container.decode(String.self, forKey: .displayLabel)
         self.used = try container.decode(Percentage.self, forKey: .used)
         let storedSemantics = try container.decodeIfPresent(WindowSemantics.self, forKey: .semantics)
+        // Read before the untouched return below, so both paths share the check.
+        self.length = try Self.decodeLength(from: container, id: id)
         guard container.contains(.resetsAt) else {
             // No reset is stored only for an untouched window, so the stored form must prove it is one. Each way it
             // can fail has its own message, so a corrupt file says which part was wrong.
@@ -127,8 +138,27 @@ public struct UsageWindow: Hashable, Sendable, Codable {
         self.semantics = storedSemantics ?? .unknown
     }
 
-    private static func corrupt(_ description: String, in container: KeyedDecodingContainer<CodingKeys>) -> DecodingError {
-        DecodingError.dataCorrupted(DecodingError.Context(codingPath: container.codingPath + [CodingKeys.resetsAt], debugDescription: description))
+    /// The writer leaves the key out when the length is unknown, and a provider's length is never 0 or less, so a
+    /// null, zero or negative stored length is not a window this app wrote. No `isFinite` check: JSON cannot carry a
+    /// non-finite number, and `JSONDecoder` refuses `1e400` itself (Lead's run, 14 Dec 2026).
+    private static func decodeLength(from container: KeyedDecodingContainer<CodingKeys>, id: WindowID) throws -> TimeInterval? {
+        guard container.contains(.length) else { return nil }
+        if try container.decodeNil(forKey: .length) {
+            throw corrupt("Window \(id.rawValue) length is null", in: container, key: .length)
+        }
+        let length = try container.decode(TimeInterval.self, forKey: .length)
+        guard length > 0 else {
+            throw corrupt("Window \(id.rawValue) length is \(length)", in: container, key: .length)
+        }
+        return length
+    }
+
+    private static func corrupt(
+        _ description: String,
+        in container: KeyedDecodingContainer<CodingKeys>,
+        key: CodingKeys = .resetsAt
+    ) -> DecodingError {
+        DecodingError.dataCorrupted(DecodingError.Context(codingPath: container.codingPath + [key], debugDescription: description))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -140,6 +170,7 @@ public struct UsageWindow: Hashable, Sendable, Codable {
         try container.encode(used, forKey: .used)
         try container.encodeIfPresent(resetsAt, forKey: .resetsAt)
         try container.encode(semantics, forKey: .semantics)
+        try container.encodeIfPresent(length, forKey: .length)
     }
 
     /// Composite presentation identity combining pool, period, and window ID

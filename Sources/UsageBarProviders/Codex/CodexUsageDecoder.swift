@@ -12,21 +12,55 @@ public enum CodexUsageDecoder {
     private struct AdditionalEntryNumerics {
         var primaryDuration: Int64?
         var primaryResetAt: Int64?
+        var primaryResetAfter: Int64?
         var secondaryDuration: Int64?
         var secondaryResetAt: Int64?
+        var secondaryResetAfter: Int64?
     }
 
     private struct ExtractedWindowNumerics {
         var rootPrimaryDuration: Int64?
         var rootPrimaryResetAt: Int64?
+        var rootPrimaryResetAfter: Int64?
         var rootSecondaryDuration: Int64?
         var rootSecondaryResetAt: Int64?
+        var rootSecondaryResetAfter: Int64?
         var additionalEntries: [AdditionalEntryNumerics] = []
+    }
+
+    /// One window's values as D1 compared them, kept for the `[CODEX-D1]` line in `decode`.
+    ///
+    /// The scanner's integer and Foundation's number for `reset_after_seconds` come from separate parsers and stay
+    /// separate. `reset_after_seconds=absent` beside a number in `json_reset_after_seconds` means the scanner lost the
+    /// key. Two values that differ as numbers mean the parsers disagree. Compare them as numbers, because Foundation
+    /// may print a large one in exponent form. Either is a different fault from Codex sending another value.
+    private struct D1Record {
+        let windowName: String
+        let isBase: Bool
+        let window: UsageWindow
+        let usedText: String
+        let exactResetAfter: Int64?
+        let jsonResetAfter: NSNumber?
+        let exactDuration: Int64
+        let exactResetAt: Int64
+
+        /// At 0% but not marked unused: a miss, or a window that started and still reads 0%. The next read can tell
+        /// them apart when it is also at 0%.
+        var triggers: Bool { window.used == .zero && window.semantics == .fixedBoundary }
+
+        var text: String {
+            "\(windowName) used_percent=\(usedText)"
+                + " reset_after_seconds=\(exactResetAfter.map { String($0) } ?? "absent")"
+                + " json_reset_after_seconds=\(jsonResetAfter?.stringValue ?? "absent")"
+                + " limit_window_seconds=\(exactDuration) reset_at=\(exactResetAt)"
+                + " semantics=\(window.semantics.rawValue)"
+        }
     }
 
     public static func decode(
         _ data: Data,
-        expectedAccountScope: CredentialFingerprint
+        expectedAccountScope: CredentialFingerprint,
+        onDiagnostic: (String) -> Void = { _ in }
     ) throws -> ProviderReading {
         let numerics = try validatePayloadStructureAndExtractNumerics(data)
 
@@ -161,12 +195,14 @@ public enum CodexUsageDecoder {
 
         var baseSessionWindow: UsageWindow? = nil
         var baseWeeklyWindow: UsageWindow? = nil
+        var d1Records: [D1Record] = []
 
         func parseBaseSlot(
             dict: [String: Any],
             slotName: String,
             exactDuration: Int64?,
-            exactResetAt: Int64?
+            exactResetAt: Int64?,
+            exactResetAfter: Int64?
         ) throws {
             guard let exactDuration = exactDuration else {
                 throw ReadFailure.invalidPayload("Window \(slotName) missing limit_window_seconds")
@@ -184,7 +220,9 @@ public enum CodexUsageDecoder {
                     expectedDuration: 18_000,
                     windowName: slotName,
                     exactDuration: exactDuration,
-                    exactResetAt: exactResetAt
+                    exactResetAt: exactResetAt,
+                    exactResetAfter: exactResetAfter,
+                    d1Records: &d1Records
                 )
             } else if exactDuration == 604_800 {
                 guard baseWeeklyWindow == nil else {
@@ -199,7 +237,9 @@ public enum CodexUsageDecoder {
                     expectedDuration: 604_800,
                     windowName: slotName,
                     exactDuration: exactDuration,
-                    exactResetAt: exactResetAt
+                    exactResetAt: exactResetAt,
+                    exactResetAfter: exactResetAfter,
+                    d1Records: &d1Records
                 )
             } else {
                 throw ReadFailure.unsupportedPayload("Unsupported window duration in base rate_limit")
@@ -211,7 +251,8 @@ public enum CodexUsageDecoder {
                 dict: primaryDict,
                 slotName: "primary_window",
                 exactDuration: numerics.rootPrimaryDuration,
-                exactResetAt: numerics.rootPrimaryResetAt
+                exactResetAt: numerics.rootPrimaryResetAt,
+                exactResetAfter: numerics.rootPrimaryResetAfter
             )
         }
         if let secondaryDict = rootSecondaryDict {
@@ -219,7 +260,8 @@ public enum CodexUsageDecoder {
                 dict: secondaryDict,
                 slotName: "secondary_window",
                 exactDuration: numerics.rootSecondaryDuration,
-                exactResetAt: numerics.rootSecondaryResetAt
+                exactResetAt: numerics.rootSecondaryResetAt,
+                exactResetAfter: numerics.rootSecondaryResetAfter
             )
         }
 
@@ -358,7 +400,8 @@ public enum CodexUsageDecoder {
                     rawSlot: Any,
                     slotName: String,
                     exactDuration: Int64?,
-                    exactResetAt: Int64?
+                    exactResetAt: Int64?,
+                    exactResetAfter: Int64?
                 ) throws {
                     guard let dict = rawSlot as? [String: Any] else {
                         throw ReadFailure.invalidPayload("\(slotName) in additional rate limit is not a JSON dictionary")
@@ -389,7 +432,9 @@ public enum CodexUsageDecoder {
                             expectedDuration: 18_000,
                             windowName: "additional_rate_limits[\(entryIndex)].\(slotName)",
                             exactDuration: exactDuration,
-                            exactResetAt: exactResetAt
+                            exactResetAt: exactResetAt,
+                            exactResetAfter: exactResetAfter,
+                            d1Records: &d1Records
                         )
                     } else if exactDuration == 604_800 {
                         guard addWeeklyWindow == nil else {
@@ -408,7 +453,9 @@ public enum CodexUsageDecoder {
                             expectedDuration: 604_800,
                             windowName: "additional_rate_limits[\(entryIndex)].\(slotName)",
                             exactDuration: exactDuration,
-                            exactResetAt: exactResetAt
+                            exactResetAt: exactResetAt,
+                            exactResetAfter: exactResetAfter,
+                            d1Records: &d1Records
                         )
                     } else {
                         throw ReadFailure.unsupportedPayload("Unsupported window duration in additional rate limit")
@@ -420,7 +467,8 @@ public enum CodexUsageDecoder {
                         rawSlot: rawAddPrimary!,
                         slotName: "primary_window",
                         exactDuration: entryNumerics.primaryDuration,
-                        exactResetAt: entryNumerics.primaryResetAt
+                        exactResetAt: entryNumerics.primaryResetAt,
+                        exactResetAfter: entryNumerics.primaryResetAfter
                     )
                 }
                 if hasAddSecondary {
@@ -428,7 +476,8 @@ public enum CodexUsageDecoder {
                         rawSlot: rawAddSecondary!,
                         slotName: "secondary_window",
                         exactDuration: entryNumerics.secondaryDuration,
-                        exactResetAt: entryNumerics.secondaryResetAt
+                        exactResetAt: entryNumerics.secondaryResetAt,
+                        exactResetAfter: entryNumerics.secondaryResetAfter
                     )
                 }
 
@@ -456,6 +505,19 @@ public enum CodexUsageDecoder {
         let allPools: [QuotaPoolInfo] = [
             QuotaPoolInfo(pool: subscriptionPoolID, displayName: "Codex subscription")
         ] + additionalPoolInfos
+
+        // D1 missed 2 of 132 unused 5-hour read pairs after the 15 Dec install. In 367 captures of the same request the
+        // session window was at 0% with `reset_after_seconds` exactly 18,000 every time. The capture tool did not
+        // record the decoder's semantics, so it could not show what the app saw on a miss. Only the app can. Written
+        // after the last check that can throw: a response that fails stores no read, so its line would pair with
+        // nothing. Both base windows always go in, because the 15 Dec rounding check needs `reset_at` minus
+        // `reset_after_seconds` from both, from one response. Additional windows go in only when they trigger, so
+        // windows that did not trigger never lengthen the line.
+        // Plan: docs/superpowers/plans/2026-12-16-codex-d1-miss-record.md.
+        if d1Records.contains(where: \.triggers) {
+            let entries = d1Records.filter { $0.isBase || $0.triggers }.map(\.text)
+            onDiagnostic("[CODEX-D1] " + entries.joined(separator: "; "))
+        }
 
         return ProviderReading(
             windows: allWindows,
@@ -642,7 +704,9 @@ public enum CodexUsageDecoder {
                                 isWindowScope = false
                             }
 
-                            if isWindowScope && (keyStr == "limit_window_seconds" || keyStr == "reset_at") {
+                            // `reset_after_seconds` is read the same strict way since 14 Dec 2026: D1 compares it with the
+                            // window's length, so a malformed one rejects the snapshot like any other structural fault.
+                            if isWindowScope && (keyStr == "limit_window_seconds" || keyStr == "reset_at" || keyStr == "reset_after_seconds") {
                                 var valIdx = data.index(after: lookahead)
                                 while valIdx < end && (data[valIdx] == UInt8(ascii: " ") || data[valIdx] == UInt8(ascii: "\t") || data[valIdx] == UInt8(ascii: "\n") || data[valIdx] == UInt8(ascii: "\r")) {
                                     valIdx = data.index(after: valIdx)
@@ -653,31 +717,31 @@ public enum CodexUsageDecoder {
                                 }
                                 let token = data[valIdx..<numEnd]
                                 let parsedInt = try parseExactJSONInteger(tokenBytes: token, fieldName: keyStr)
-                                switch currentScope {
-                                case .rootPrimaryWindow:
-                                    if keyStr == "limit_window_seconds" {
-                                        numerics.rootPrimaryDuration = parsedInt
-                                    } else {
-                                        numerics.rootPrimaryResetAt = parsedInt
-                                    }
-                                case .rootSecondaryWindow:
-                                    if keyStr == "limit_window_seconds" {
-                                        numerics.rootSecondaryDuration = parsedInt
-                                    } else {
-                                        numerics.rootSecondaryResetAt = parsedInt
-                                    }
-                                case .additionalPrimaryWindow(let entryIndex):
-                                    if keyStr == "limit_window_seconds" {
-                                        numerics.additionalEntries[entryIndex].primaryDuration = parsedInt
-                                    } else {
-                                        numerics.additionalEntries[entryIndex].primaryResetAt = parsedInt
-                                    }
-                                case .additionalSecondaryWindow(let entryIndex):
-                                    if keyStr == "limit_window_seconds" {
-                                        numerics.additionalEntries[entryIndex].secondaryDuration = parsedInt
-                                    } else {
-                                        numerics.additionalEntries[entryIndex].secondaryResetAt = parsedInt
-                                    }
+                                switch (currentScope, keyStr) {
+                                case (.rootPrimaryWindow, "limit_window_seconds"):
+                                    numerics.rootPrimaryDuration = parsedInt
+                                case (.rootPrimaryWindow, "reset_at"):
+                                    numerics.rootPrimaryResetAt = parsedInt
+                                case (.rootPrimaryWindow, "reset_after_seconds"):
+                                    numerics.rootPrimaryResetAfter = parsedInt
+                                case (.rootSecondaryWindow, "limit_window_seconds"):
+                                    numerics.rootSecondaryDuration = parsedInt
+                                case (.rootSecondaryWindow, "reset_at"):
+                                    numerics.rootSecondaryResetAt = parsedInt
+                                case (.rootSecondaryWindow, "reset_after_seconds"):
+                                    numerics.rootSecondaryResetAfter = parsedInt
+                                case (.additionalPrimaryWindow(let entryIndex), "limit_window_seconds"):
+                                    numerics.additionalEntries[entryIndex].primaryDuration = parsedInt
+                                case (.additionalPrimaryWindow(let entryIndex), "reset_at"):
+                                    numerics.additionalEntries[entryIndex].primaryResetAt = parsedInt
+                                case (.additionalPrimaryWindow(let entryIndex), "reset_after_seconds"):
+                                    numerics.additionalEntries[entryIndex].primaryResetAfter = parsedInt
+                                case (.additionalSecondaryWindow(let entryIndex), "limit_window_seconds"):
+                                    numerics.additionalEntries[entryIndex].secondaryDuration = parsedInt
+                                case (.additionalSecondaryWindow(let entryIndex), "reset_at"):
+                                    numerics.additionalEntries[entryIndex].secondaryResetAt = parsedInt
+                                case (.additionalSecondaryWindow(let entryIndex), "reset_after_seconds"):
+                                    numerics.additionalEntries[entryIndex].secondaryResetAfter = parsedInt
                                 default:
                                     break
                                 }
@@ -939,7 +1003,9 @@ public enum CodexUsageDecoder {
         expectedDuration: Int,
         windowName: String,
         exactDuration: Int64?,
-        exactResetAt: Int64?
+        exactResetAt: Int64?,
+        exactResetAfter: Int64?,
+        d1Records: inout [D1Record]
     ) throws -> UsageWindow {
         // Duration validation from exact raw token
         guard let exactDuration = exactDuration else {
@@ -972,14 +1038,36 @@ public enum CodexUsageDecoder {
         }
         let resetDate = Date(timeIntervalSince1970: Double(exactResetAt))
 
-        return UsageWindow(
+        // A window nobody has used has not started, so Codex rolls its reset forward on every read: `reset_after_seconds`
+        // equals the window's length and `reset_at` is "now + length". Mark's history, 4 Nov to 14 Dec 2026: 2,014
+        // unused 5-hour reads and 40 weekly ones, all shown as a fixed reset that never came. Both values are exact
+        // integers from one response, so no clock is involved. A started window, even one still reading 0% (Codex
+        // sends whole percentages), counts down below its length. A missing key is not evidence, so the window stays
+        // fixed. Plan: docs/superpowers/plans/2026-12-14-pace-tick-and-codex-untouched.md, D1.
+        let isUnused = usedPercentage == .zero && exactResetAfter == exactDuration
+
+        let window = UsageWindow(
             id: id,
             pool: pool,
             period: period,
             displayLabel: label,
             used: usedPercentage,
-            resetsAt: resetDate
+            resetsAt: resetDate,
+            semantics: isUnused ? .idleRolling : .fixedBoundary,
+            length: TimeInterval(exactDuration)
         )
+        // Appended here, not at the four call sites, so no window can be left out of the `[CODEX-D1]` line.
+        d1Records.append(D1Record(
+            windowName: windowName,
+            isBase: pool == subscriptionPoolID,
+            window: window,
+            usedText: usedNum.stringValue,
+            exactResetAfter: exactResetAfter,
+            jsonResetAfter: dict["reset_after_seconds"] as? NSNumber,
+            exactDuration: exactDuration,
+            exactResetAt: exactResetAt
+        ))
+        return window
     }
 
     static func isJSONBoolean(_ value: Any) -> Bool {

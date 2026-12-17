@@ -249,7 +249,8 @@ final class CodexUsageDecoderTests: XCTestCase {
         XCTAssertEqual(additional.displayLabel, "7d")
         XCTAssertEqual(additional.used.used, 0.0)
         XCTAssertEqual(additional.resetsAt, Date(timeIntervalSince1970: 1788919925))
-        XCTAssertEqual(additional.semantics, .fixedBoundary)
+        // Unused: 0% with reset_after_seconds equal to its length, so it rolls while idle (D1, 14 Dec 2026).
+        XCTAssertEqual(additional.semantics, .idleRolling)
     }
 
     func testCapturedMultipleAdditionalLimitsDecodeEveryWindow() throws {
@@ -283,7 +284,8 @@ final class CodexUsageDecoderTests: XCTestCase {
         XCTAssertEqual(sparkSession.displayLabel, "5h")
         XCTAssertEqual(sparkSession.used.used, 0.0)
         XCTAssertEqual(sparkSession.resetsAt, Date(timeIntervalSince1970: 1788717604))
-        XCTAssertEqual(sparkSession.semantics, .fixedBoundary)
+        // Unused: 0% with reset_after_seconds equal to its length, so it rolls while idle (D1, 14 Dec 2026).
+        XCTAssertEqual(sparkSession.semantics, .idleRolling)
 
         // Spark weekly window
         let sparkWeekly = try XCTUnwrap(reading.windows.first { $0.id.rawValue == "codex.extra.d62616d234d82d5e7e4593f3112e1eefe54104f9.weekly" })
@@ -2434,7 +2436,8 @@ final class CodexUsageDecoderTests: XCTestCase {
         XCTAssertEqual(additional.displayLabel, "7d")
         XCTAssertEqual(additional.used.used, 0.0)
         XCTAssertEqual(additional.resetsAt, Date(timeIntervalSince1970: 1788271928))
-        XCTAssertEqual(additional.semantics, .fixedBoundary)
+        // Unused: 0% with reset_after_seconds equal to its length, so it rolls while idle (D1, 14 Dec 2026).
+        XCTAssertEqual(additional.semantics, .idleRolling)
 
         // Without limit_name (falls back to "Codex base-model inference")
         let bucketWithoutName = makeAdditionalBucket(
@@ -3866,3 +3869,85 @@ final class CodexUsageDecoderTests: XCTestCase {
         }
     }
 }
+
+// MARK: - A window nobody has used (plan 2026-12-14-pace-tick-and-codex-untouched.md, T1)
+
+extension CodexUsageDecoderTests {
+    private func primaryWindow(_ reading: ProviderReading) throws -> UsageWindow {
+        try XCTUnwrap(reading.windows.first { $0.id.rawValue == "codex.primary" })
+    }
+
+    func testCapturedUnusedWindowsRollAndKeepTheirReset() throws {
+        let multiple = try decode(multipleLimitsFixtureData)
+        let sparkSession = try XCTUnwrap(multiple.windows.first { $0.id.rawValue.hasSuffix(".session") && $0.pool.rawValue.hasPrefix("codex.extra.") })
+        XCTAssertEqual(sparkSession.semantics, .idleRolling)
+        XCTAssertEqual(sparkSession.resetsAt, Date(timeIntervalSince1970: 1788717604), "the reset the source sent is kept")
+        // Started, still at 0% (Codex sends whole percentages), counting down: reset_after_seconds 588786.
+        let sparkWeekly = try XCTUnwrap(multiple.windows.first { $0.id.rawValue.hasSuffix(".weekly") && $0.pool.rawValue.hasPrefix("codex.extra.") })
+        XCTAssertEqual(sparkWeekly.used, .zero)
+        XCTAssertEqual(sparkWeekly.semantics, .fixedBoundary)
+
+        let additional = try decode(additionalFixtureData,
+                                    expectedAccountScope: CredentialFingerprint(of: SecretString("acc_synthetic_test_account_0001")))
+        let reserveWeekly = try XCTUnwrap(additional.windows.first { $0.id.rawValue == "codex.base-model-inference.weekly" })
+        XCTAssertEqual(reserveWeekly.semantics, .idleRolling)
+    }
+
+    func testAnUnusedWindowNeedsZeroUsedAndTheFullLengthLeft() throws {
+        let unused = try primaryWindow(decode(makePayload(primaryUsed: 0, primaryResetAfterSeconds: 18000)))
+        XCTAssertEqual(unused.semantics, .idleRolling)
+
+        let oneUsed = try primaryWindow(decode(makePayload(primaryUsed: 1, primaryResetAfterSeconds: 18000)))
+        XCTAssertEqual(oneUsed.semantics, .fixedBoundary, "used, so started")
+
+        // Pins an assumption: an unused window reports the two values exactly equal. The live measure checks it.
+        let oneSecondIn = try primaryWindow(decode(makePayload(primaryUsed: 0, primaryResetAfterSeconds: 17999)))
+        XCTAssertEqual(oneSecondIn.semantics, .fixedBoundary)
+
+        let noKey = try primaryWindow(decode(makePayload(primaryUsed: 0, primaryResetAfterSeconds: nil)))
+        XCTAssertEqual(noKey.semantics, .fixedBoundary, "a missing key is not evidence")
+
+        let weekly = try XCTUnwrap(decode(makePayload(secondaryUsed: 0, secondaryResetAfterSeconds: 604800))
+            .windows.first { $0.id.rawValue == "codex.secondary" })
+        XCTAssertEqual(weekly.semantics, .idleRolling)
+    }
+
+    func testMalformedResetAfterSecondsRejectsTheSnapshot() {
+        let forms: [(Any, String)] = [(NSNull(), "null"), (-1, "-1"), (14907.5, "14907.5"), (true, "true"), ("18000", "\"18000\"")]
+        for (value, name) in forms {
+            XCTAssertThrowsError(try decode(makePayload(primaryResetAfterSeconds: value)), "reset_after_seconds \(name)") { error in
+                guard case ReadFailure.invalidPayload = error else {
+                    XCTFail("reset_after_seconds \(name): expected invalidPayload, got \(error)")
+                    return
+                }
+            }
+        }
+    }
+
+    func testEveryCodexWindowCarriesTheLengthTheSourceSent() throws {
+        let reading = try decode(multipleLimitsFixtureData)
+        XCTAssertEqual(reading.windows.count, 4)
+        for window in reading.windows {
+            XCTAssertEqual(window.length, window.period == .session ? 18_000 : 604_800, window.id.rawValue)
+        }
+        let base = try decode(makePayload())
+        XCTAssertEqual(try primaryWindow(base).length, 18_000)
+        XCTAssertEqual(base.windows.first { $0.id.rawValue == "codex.secondary" }?.length, 604_800)
+    }
+
+    /// No capture has an unused window in an additional entry's weekly slot (`additionalSecondaryWindow`), so this sets
+    /// the captured Spark weekly's `reset_after_seconds` to its length. Without it, that slot's arm could be deleted
+    /// with every test green (Neon, stage review S6).
+    func testAnUnusedAdditionalWeeklyWindowRolls() throws {
+        let captured = String(decoding: multipleLimitsFixtureData, as: UTF8.self)
+        let started = "\"secondary_window\" : {\n          \"limit_window_seconds\" : 604800,\n          \"reset_after_seconds\" : 588786"
+        XCTAssertEqual(captured.components(separatedBy: started).count, 2, "the Spark weekly window, once")
+        let unused = captured.replacingOccurrences(of: started, with: started.replacingOccurrences(of: "588786", with: "604800"))
+        let sparkWeekly = try XCTUnwrap(decode(Data(unused.utf8)).windows.first {
+            $0.id.rawValue.hasSuffix(".weekly") && $0.pool.rawValue.hasPrefix("codex.extra.")
+        })
+        XCTAssertEqual(sparkWeekly.semantics, .idleRolling)
+        XCTAssertEqual(sparkWeekly.resetsAt, Date(timeIntervalSince1970: 1789288390), "the reset the source sent is kept")
+    }
+}
+

@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import UsageBarDomain
 @testable import UsageBarProviders
@@ -770,5 +771,298 @@ final class CodexUsageReaderTests: XCTestCase {
 
         XCTAssertFalse(reading.windows.isEmpty)
         XCTAssertEqual(transport.resetRequests.count, 1)
+    }
+
+    // MARK: - The [CODEX-D1] line (plan docs/superpowers/plans/2026-12-16-codex-d1-miss-record.md)
+
+    private struct FixedClock: WallClock {
+        let now: Date
+    }
+
+    /// 16 Dec 2026 05:00:30.042 AEST, the first morning capture's time. `%.3f` prints it as 1797361230.042.
+    private static let d1ReceivedAt = Date(timeIntervalSince1970: 1_797_361_230.042)
+
+    private func d1Window(used: String, length: Int, resetAfter: String?, resetAt: Int) -> String {
+        let after = resetAfter.map { #""reset_after_seconds": \#($0), "# } ?? ""
+        return #"{"used_percent": \#(used), "limit_window_seconds": \#(length), \#(after)"reset_at": \#(resetAt)}"#
+    }
+
+    private func d1Body(primary: String, secondary: String, additional: String = "null") -> Data {
+        Data(#"""
+        {"rate_limit": {"allowed": true, "limit_reached": false, "primary_window": \#(primary), "secondary_window": \#(secondary)}, "code_review_rate_limit": null, "additional_rate_limits": \#(additional)}
+        """#.utf8)
+    }
+
+    private func d1Additional(primary: String, secondary: String) -> String {
+        #"[{"limit_name": "d1-test", "metered_feature": "d1_test_feature", "rate_limit": {"allowed": true, "limit_reached": false, "primary_window": \#(primary), "secondary_window": \#(secondary)}}]"#
+    }
+
+    /// The weekly window at 30%, counting down, as in the 16 Dec captures before the early reset.
+    private var d1UsedWeekly: String {
+        d1Window(used: "30", length: 604_800, resetAfter: "291654", resetAt: 1_797_652_883)
+    }
+
+    private let d1UsedWeeklyEntry = "secondary_window used_percent=30 reset_after_seconds=291654 "
+        + "json_reset_after_seconds=291654 limit_window_seconds=604800 reset_at=1797652883 semantics=fixedBoundary"
+
+    private func readD1(_ body: Data) async throws -> (lines: [String], reading: ProviderReading) {
+        let cred = CodexCredentialObservation(
+            accessToken: SecretString("tok"),
+            accountID: SecretString("acc_synthetic_test_account_0001"),
+            authMode: "chatgpt"
+        )
+        let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let reader = CodexUsageReader(
+            credentialSource: FakeCodexCredentialSource(credentials: [cred]),
+            transport: FakeCodexTransport(responses: [CodexUsageResponse(status: 200, body: body)]),
+            clock: FixedClock(now: Self.d1ReceivedAt),
+            onDiagnostic: { line in lines.withLock { $0.append(line) } }
+        )
+        let reading = try await reader.read(intent: .scheduled)
+        return (lines.withLock { $0 }, reading)
+    }
+
+    private func window(_ id: String, in reading: ProviderReading) -> UsageWindow? {
+        reading.windows.first { $0.id.rawValue == id }
+    }
+
+    /// T1. A 0% session window one second short of its length: one line with both base windows and the arrival time.
+    func testD1LineHoldsBothBaseWindowsWhenAZeroWindowIsNotMarkedUnused() async throws {
+        let body = d1Body(
+            primary: d1Window(used: "0", length: 18_000, resetAfter: "17999", resetAt: 1_797_379_229),
+            secondary: d1UsedWeekly
+        )
+        let (lines, reading) = try await readD1(body)
+
+        XCTAssertEqual(lines, [
+            "[CODEX-D1] primary_window used_percent=0 reset_after_seconds=17999 json_reset_after_seconds=17999 "
+                + "limit_window_seconds=18000 reset_at=1797379229 semantics=fixedBoundary; "
+                + d1UsedWeeklyEntry + " received_at=1797361230.042",
+        ])
+        XCTAssertEqual(window("codex.primary", in: reading)?.semantics, .fixedBoundary)
+    }
+
+    /// T2. An unused session window gives no line, and the 30% weekly window beside it does not trigger one.
+    func testD1LineIsNotWrittenForAnUnusedWindowOrAUsedOne() async throws {
+        let body = d1Body(
+            primary: d1Window(used: "0", length: 18_000, resetAfter: "18000", resetAt: 1_797_379_230),
+            secondary: d1UsedWeekly
+        )
+        let (lines, reading) = try await readD1(body)
+
+        XCTAssertEqual(lines, [])
+        XCTAssertEqual(window("codex.primary", in: reading)?.semantics, .idleRolling)
+    }
+
+    /// T3. A window at 1% counts down below its length and gives no line.
+    func testD1LineIsNotWrittenForAWindowAtOnePercent() async throws {
+        let body = d1Body(
+            primary: d1Window(used: "1", length: 18_000, resetAfter: "17000", resetAt: 1_797_378_230),
+            secondary: d1UsedWeekly
+        )
+        let (lines, _) = try await readD1(body)
+
+        XCTAssertEqual(lines, [])
+    }
+
+    /// T4. A 0% window with no `reset_after_seconds`: both parsers say absent.
+    func testD1LineSaysAbsentWhenResetAfterIsMissing() async throws {
+        let body = d1Body(
+            primary: d1Window(used: "0", length: 18_000, resetAfter: nil, resetAt: 1_797_379_230),
+            secondary: d1UsedWeekly
+        )
+        let (lines, reading) = try await readD1(body)
+
+        XCTAssertEqual(lines, [
+            "[CODEX-D1] primary_window used_percent=0 reset_after_seconds=absent json_reset_after_seconds=absent "
+                + "limit_window_seconds=18000 reset_at=1797379230 semantics=fixedBoundary; "
+                + d1UsedWeeklyEntry + " received_at=1797361230.042",
+        ])
+        XCTAssertEqual(window("codex.primary", in: reading)?.semantics, .fixedBoundary)
+    }
+
+    /// T5. Windows from all four call sites: the base pair, and an additional limit's session and weekly windows.
+    func testD1LineListsWindowsFromAllFourCallSites() async throws {
+        let body = d1Body(
+            primary: d1Window(used: "0", length: 18_000, resetAfter: "18000", resetAt: 1_797_379_230),
+            secondary: d1Window(used: "0", length: 604_800, resetAfter: "604799", resetAt: 1_797_966_029),
+            additional: d1Additional(
+                primary: d1Window(used: "0", length: 18_000, resetAfter: "17998", resetAt: 1_797_379_228),
+                secondary: d1Window(used: "0", length: 604_800, resetAfter: "604798", resetAt: 1_797_966_028)
+            )
+        )
+        let (lines, _) = try await readD1(body)
+
+        XCTAssertEqual(lines, [
+            "[CODEX-D1] primary_window used_percent=0 reset_after_seconds=18000 json_reset_after_seconds=18000 "
+                + "limit_window_seconds=18000 reset_at=1797379230 semantics=idleRolling; "
+                + "secondary_window used_percent=0 reset_after_seconds=604799 json_reset_after_seconds=604799 "
+                + "limit_window_seconds=604800 reset_at=1797966029 semantics=fixedBoundary; "
+                + "additional_rate_limits[0].primary_window used_percent=0 reset_after_seconds=17998 "
+                + "json_reset_after_seconds=17998 limit_window_seconds=18000 reset_at=1797379228 semantics=fixedBoundary; "
+                + "additional_rate_limits[0].secondary_window used_percent=0 reset_after_seconds=604798 "
+                + "json_reset_after_seconds=604798 limit_window_seconds=604800 reset_at=1797966028 semantics=fixedBoundary"
+                + " received_at=1797361230.042",
+        ])
+    }
+
+    /// T7. A response that fails after its first window parsed stores nothing, so it must log nothing.
+    func testD1LineIsNotWrittenWhenTheDecodeFailsAfterTheFirstWindow() async throws {
+        let body = d1Body(
+            primary: d1Window(used: "0", length: 18_000, resetAfter: "17999", resetAt: 1_797_379_229),
+            secondary: d1Window(used: "0", length: 18_000, resetAfter: "18000", resetAt: 1_797_379_230)
+        )
+        let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
+        do {
+            _ = try CodexUsageDecoder.decode(
+                body,
+                expectedAccountScope: CredentialFingerprint(of: SecretString("acc_synthetic_test_account_0001")),
+                onDiagnostic: { line in lines.withLock { $0.append(line) } }
+            )
+            XCTFail("Expected the duplicate-length failure")
+        } catch let failure as ReadFailure {
+            XCTAssertEqual(failure, .unsupportedPayload("Duplicate window duration in base rate_limit"))
+        }
+        XCTAssertEqual(lines.withLock { $0 }, [])
+    }
+
+    /// T8. The only trigger is an additional window: the line still comes, with both base windows.
+    func testD1LineIsWrittenWhenOnlyAnAdditionalWindowTriggers() async throws {
+        let body = d1Body(
+            primary: d1Window(used: "0", length: 18_000, resetAfter: "18000", resetAt: 1_797_379_230),
+            secondary: d1Window(used: "0", length: 604_800, resetAfter: "604800", resetAt: 1_797_966_030),
+            additional: d1Additional(
+                primary: d1Window(used: "0", length: 604_800, resetAfter: "604799", resetAt: 1_797_966_029),
+                secondary: "null"
+            )
+        )
+        let (lines, _) = try await readD1(body)
+
+        XCTAssertEqual(lines, [
+            "[CODEX-D1] primary_window used_percent=0 reset_after_seconds=18000 json_reset_after_seconds=18000 "
+                + "limit_window_seconds=18000 reset_at=1797379230 semantics=idleRolling; "
+                + "secondary_window used_percent=0 reset_after_seconds=604800 json_reset_after_seconds=604800 "
+                + "limit_window_seconds=604800 reset_at=1797966030 semantics=idleRolling; "
+                + "additional_rate_limits[0].primary_window used_percent=0 reset_after_seconds=604799 "
+                + "json_reset_after_seconds=604799 limit_window_seconds=604800 reset_at=1797966029 semantics=fixedBoundary"
+                + " received_at=1797361230.042",
+        ])
+    }
+
+    /// T9. 0.5% is not 0%, so a window that reads it is started and gives no line.
+    func testD1LineIsNotWrittenForAFractionAboveZero() async throws {
+        let body = d1Body(
+            primary: d1Window(used: "0.5", length: 18_000, resetAfter: "17999", resetAt: 1_797_379_229),
+            secondary: d1UsedWeekly
+        )
+        let (lines, _) = try await readD1(body)
+
+        XCTAssertEqual(lines, [])
+    }
+
+    /// T10. The two `reset_after_seconds` fields come from separate parsers. A whole number above 2^53, spelled with an
+    /// exponent, is exact for the scanner and rounded by Foundation's `Double`, so the two fields must differ.
+    func testD1LineKeepsTheScannerAndFoundationValuesApart() async throws {
+        let body = d1Body(
+            primary: d1Window(used: "0", length: 18_000, resetAfter: "1.2345678901234567e16", resetAt: 1_797_379_229),
+            secondary: d1UsedWeekly
+        )
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let rateLimit = try XCTUnwrap(root["rate_limit"] as? [String: Any])
+        let primary = try XCTUnwrap(rateLimit["primary_window"] as? [String: Any])
+        let foundation = try XCTUnwrap(primary["reset_after_seconds"] as? NSNumber).stringValue
+        XCTAssertNotEqual(foundation, "12345678901234567")
+
+        let (lines, _) = try await readD1(body)
+
+        XCTAssertEqual(lines, [
+            "[CODEX-D1] primary_window used_percent=0 reset_after_seconds=12345678901234567 "
+                + "json_reset_after_seconds=\(foundation) "
+                + "limit_window_seconds=18000 reset_at=1797379229 semantics=fixedBoundary; "
+                + d1UsedWeeklyEntry + " received_at=1797361230.042",
+        ])
+    }
+
+    /// T11 (stage review S2). An additional window that did not trigger is left out, and a triggering one keeps its
+    /// own index.
+    func testD1LineLeavesOutAdditionalWindowsThatDidNotTrigger() async throws {
+        let quiet = d1Window(used: "30", length: 18_000, resetAfter: "9000", resetAt: 1_797_370_230)
+        let missed = d1Window(used: "0", length: 604_800, resetAfter: "604799", resetAt: 1_797_966_029)
+        let additional = #"[{"limit_name": "d1-other", "metered_feature": "d1_other_feature", "rate_limit": {"allowed": true, "limit_reached": false, "primary_window": \#(quiet), "secondary_window": null}}, {"limit_name": "d1-test", "metered_feature": "d1_test_feature", "rate_limit": {"allowed": true, "limit_reached": false, "primary_window": \#(missed), "secondary_window": null}}]"#
+        let body = d1Body(
+            primary: d1Window(used: "0", length: 18_000, resetAfter: "17999", resetAt: 1_797_379_229),
+            secondary: d1UsedWeekly,
+            additional: additional
+        )
+        let (lines, _) = try await readD1(body)
+
+        XCTAssertEqual(lines, [
+            "[CODEX-D1] primary_window used_percent=0 reset_after_seconds=17999 json_reset_after_seconds=17999 "
+                + "limit_window_seconds=18000 reset_at=1797379229 semantics=fixedBoundary; "
+                + d1UsedWeeklyEntry + "; "
+                + "additional_rate_limits[1].primary_window used_percent=0 reset_after_seconds=604799 "
+                + "json_reset_after_seconds=604799 limit_window_seconds=604800 reset_at=1797966029 semantics=fixedBoundary"
+                + " received_at=1797361230.042",
+        ])
+    }
+
+    /// A clock that the test transport moves forward as each response arrives.
+    private struct SteppedClock: WallClock {
+        let current = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 0))
+        var now: Date { current.withLock { $0 } }
+    }
+
+    /// Answers 401 at one time, then the retry's 200 at a later time.
+    private final class D1RetryTransport: CodexUsageTransport, @unchecked Sendable {
+        private let clock: SteppedClock
+        private let body: Data
+        private var calls = 0
+
+        init(clock: SteppedClock, body: Data) {
+            self.clock = clock
+            self.body = body
+        }
+
+        func getUsage(bearer: SecretString, accountID: SecretString) async throws -> CodexUsageResponse {
+            calls += 1
+            if calls == 1 {
+                clock.current.withLock { $0 = Date(timeIntervalSince1970: 1_797_361_231.200) }
+                return CodexUsageResponse(status: 401, body: Data())
+            }
+            clock.current.withLock { $0 = Date(timeIntervalSince1970: 1_797_361_231.850) }
+            return CodexUsageResponse(status: 200, body: body)
+        }
+
+        func getResetCredits(bearer: SecretString, accountID: SecretString) async throws -> CodexUsageResponse {
+            CodexUsageResponse(status: 200, body: Data(#"{"credits":[],"available_count":0}"#.utf8))
+        }
+    }
+
+    /// T12 (stage review S3). On the retry after a changed token, `received_at` is the retry's arrival time, 0.650 s
+    /// after the 401. That gap is enough to move a read across the half-second split under study.
+    func testD1LineUsesTheRetryArrivalTimeAfterAChangedToken() async throws {
+        let body = d1Body(
+            primary: d1Window(used: "0", length: 18_000, resetAfter: "17999", resetAt: 1_797_379_229),
+            secondary: d1UsedWeekly
+        )
+        let account = SecretString("acc_synthetic_test_account_0001")
+        let clock = SteppedClock()
+        let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let reader = CodexUsageReader(
+            credentialSource: FakeCodexCredentialSource(credentials: [
+                CodexCredentialObservation(accessToken: SecretString("tok-a"), accountID: account, authMode: "chatgpt"),
+                CodexCredentialObservation(accessToken: SecretString("tok-b"), accountID: account, authMode: "chatgpt"),
+            ]),
+            transport: D1RetryTransport(clock: clock, body: body),
+            clock: clock,
+            onDiagnostic: { line in lines.withLock { $0.append(line) } }
+        )
+        _ = try await reader.read(intent: .scheduled)
+
+        XCTAssertEqual(lines.withLock { $0 }, [
+            "[CODEX-D1] primary_window used_percent=0 reset_after_seconds=17999 json_reset_after_seconds=17999 "
+                + "limit_window_seconds=18000 reset_at=1797379229 semantics=fixedBoundary; "
+                + d1UsedWeeklyEntry + " received_at=1797361231.850",
+        ])
     }
 }

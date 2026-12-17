@@ -1839,6 +1839,9 @@ public final class CoordinatorStatusItem: ObservableObject {
         let shown = MenuBarAttention.evaluate(states: currentStates, active: active, corePools: corePools, now: now)
         attention = shown
         attentionRefreshCount += 1
+        // Also the open popover's redraw at a reset, a clock change and a wake: a `@Published` set sends
+        // `objectWillChange` even when the value is unchanged, and the popover's body reads the clock afresh. Keep it an
+        // unconditional set. The three redraw tests at the end of `MenuBarAttentionStatusItemTests` pin it (14 Dec 2026).
         currentAccessibility = Self.attentionLabel(shown, name: providerDisplayName)
 
         var badge: IconRenderer.Badge?
@@ -2482,6 +2485,7 @@ public final class CoordinatorStatusItem: ObservableObject {
                 headerAgeText: headerAgeText,
                 state: state,
                 eligibleWindows: returnedEligibleWindows,
+                now: now,
                 showsInactiveSessionWhenAbsent: showsInactive,
                 statusBlock: statusBlock,
                 coreWindows: coreRows,
@@ -2840,6 +2844,38 @@ public final class CoordinatorStatusItem: ObservableObject {
         return (countdown, clock)
     }
 
+    /// Where the pace tick sits on a bar: the share of the window's time still to run, from the left, so it lines up
+    /// with the fill, which shows quota left. Fill past the tick means more quota left than time. nil draws no tick.
+    /// No clamp: a time left longer than the window (the Mac's clock behind the source's) or a reset already passed
+    /// gives nil, not a tick pinned to an end. Only a fixed boundary counts down, and only a known length places it.
+    /// `isFinite`: an infinite length would give 0 and a tick at the far left. Plan:
+    /// docs/superpowers/plans/2026-12-14-pace-tick-and-codex-untouched.md, D4.
+    nonisolated public static func paceTimeLeftFraction(window: UsageWindow, now: Date) -> Double? {
+        // No `length > 0` guard: `0 < left <= length` below already needs it.
+        guard window.semantics == .fixedBoundary,
+              let length = window.length,
+              length.isFinite,
+              // A fixed-boundary window always has a reset (`UsageWindow`'s invariant), so this unwrap is no guard.
+              let resetsAt = window.resetsAt else { return nil }
+        let left = resetsAt.timeIntervalSince(now)
+        guard left > 0,
+              left <= length else { return nil }
+        return left / length
+    }
+
+    /// The pace tick's words, for VoiceOver and the bar's tooltip: "47% of the window's time left". Rounded down
+    /// like the quota percentages, with the same error bound, so 0.29 says 29 and not 28 (0.29 * 100 is
+    /// 28.999999999999996). Not `formatRemainingPercentage`: its "more than" marks the quota colour bands, which mean
+    /// nothing for time (Neon, plan review F2). Under 1% says "less than 1%", so minutes left never read as 0%. Below
+    /// the whole window says 99% at most, so 100% means exactly the full window (D8): the error bound alone lifts a
+    /// fraction within two ulps of 1 to 100 (Neon, stage review S6).
+    nonisolated public static func formatPaceTimeLeft(_ fraction: Double) -> String {
+        let arithmeticErrorBound = 2 * (100.0).ulp
+        let shown = min((fraction * 100 + arithmeticErrorBound).rounded(.down), fraction < 1 ? 99 : 100)
+        let number = shown < 1 ? "less than 1%" : "\(Int(shown))%"
+        return "\(number) of the window's time left"
+    }
+
     // Mark's decision 21 Sep 2026: quota left rather than used throughout;
     // mirrors CodexBar footer ("N% left"). The '>' prefix prevents a rounded value
     // (e.g. 59.99% used -> 40% remaining) from claiming a severity band (.warning at 60% used)
@@ -2919,20 +2955,39 @@ public final class CoordinatorStatusItem: ObservableObject {
         text.replacingOccurrences(of: "less than 1m", with: "<1m")
     }
 
+    /// The card's reset formatters, one per pattern, kept like `shortTimeFormatter` (`:63-91`). Before 14 Dec 2026
+    /// each call built its own, and the card calls these three times per window on every read and every open.
+    /// That cost 3.7 ms per `popoverProviders()` on three providers, 96% of it a new formatter loading ICU's date
+    /// symbols (`scratch/closed-popover-redraw-2026-12-14/FINDINGS.md`, fourth round). Reused, it is 0.046 ms.
+    /// The zone and calendar are set on every call, as `shortTime` sets its zone. A cache keyed by zone was as fast
+    /// but could keep an old zone, and it grows with each zone.
+    private static var resetFormatters: [String: DateFormatter] = [:]
+
+    private static func resetFormatter(_ pattern: String, calendar: Calendar, timeZone: TimeZone) -> DateFormatter {
+        let formatter: DateFormatter
+        if let cached = resetFormatters[pattern] {
+            formatter = cached
+        } else {
+            formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = pattern
+            resetFormatters[pattern] = formatter
+        }
+        formatter.timeZone = timeZone
+        var cal = calendar
+        cal.timeZone = timeZone
+        formatter.calendar = cal
+        return formatter
+    }
+
     public static func formatExactResetDate(
         resetsAt: Date,
         calendar: Calendar = .current,
         timeZone: TimeZone = .current,
         includeZone: Bool = true
     ) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        var cal = calendar
-        cal.timeZone = timeZone
-        formatter.calendar = cal
-        formatter.dateFormat = includeZone ? "d MMM yyyy, HH:mm zzz" : "d MMM yyyy, HH:mm"
-        return formatter.string(from: resetsAt)
+        let pattern = includeZone ? "d MMM yyyy, HH:mm zzz" : "d MMM yyyy, HH:mm"
+        return resetFormatter(pattern, calendar: calendar, timeZone: timeZone).string(from: resetsAt)
     }
 
     public static func liveFreeResetExpiries(_ resets: FreeResets?, now: Date) -> [Date] {
@@ -3112,14 +3167,7 @@ public final class CoordinatorStatusItem: ObservableObject {
         calendar: Calendar = .current,
         timeZone: TimeZone = .current
     ) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        var cal = calendar
-        cal.timeZone = timeZone
-        formatter.calendar = cal
-        formatter.dateFormat = "zzz"
-        return formatter.string(from: resetsAt)
+        resetFormatter("zzz", calendar: calendar, timeZone: timeZone).string(from: resetsAt)
     }
 
     public static func formatReset(
@@ -3481,6 +3529,10 @@ public struct PopoverProviderViewModel: Equatable, Sendable {
     public let headerAgeText: String?
     public let state: ProviderState
     public let eligibleWindows: [UsageWindow]
+    /// The one clock reading this build used to choose its windows. The cell draws its reset line, pace tick and
+    /// spoken text from it, not from a second read, so across a reset they cannot disagree with the rows chosen here
+    /// (Neon, plan review F5, 14 Dec 2026). Required, with no `Date()` default, so no caller reads the wall clock.
+    public let now: Date
     public let showsInactiveSessionWhenAbsent: Bool
     public let statusBlock: ProviderStatusBlockViewModel?
     public let coreWindows: [CoordinatorStatusItem.DisplayRow]
@@ -3502,6 +3554,7 @@ public struct PopoverProviderViewModel: Equatable, Sendable {
         headerAgeText: String? = nil,
         state: ProviderState,
         eligibleWindows: [UsageWindow],
+        now: Date,
         showsInactiveSessionWhenAbsent: Bool = true,
         statusBlock: ProviderStatusBlockViewModel? = nil,
         coreWindows: [CoordinatorStatusItem.DisplayRow] = [],
@@ -3522,6 +3575,7 @@ public struct PopoverProviderViewModel: Equatable, Sendable {
         self.headerAgeText = headerAgeText
         self.state = state
         self.eligibleWindows = eligibleWindows
+        self.now = now
         self.showsInactiveSessionWhenAbsent = showsInactiveSessionWhenAbsent
         self.statusBlock = statusBlock
         self.coreWindows = coreWindows
