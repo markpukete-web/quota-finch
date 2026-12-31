@@ -1492,10 +1492,14 @@ final class AntigravityQuotaDecoderTests: XCTestCase {
             message: "Bucket '3p-weekly' has no resetTime but is in use (remainingFraction 0.9999999)")
     }
 
-    // T2c. A disabled bucket with no reset is not known to be available, so it fails rather than shows 100% left.
-    func testRejectsADisabledUntouchedBucket() throws {
+    // T2c. A disabled bucket with no reset is not known to be available, so it is withheld rather than shown at 100% left.
+    // The other cases are in `WithheldWindowTests`.
+    func testADisabledBucketWithNoResetIsWithheld() throws {
         let data = try argonPayloadFromUntouchedCapture { buckets in buckets[0]["disabled"] = true }
-        assertInvalidPayload(data, message: "Bucket '3p-weekly' is disabled and has no resetTime")
+        let withheld = try AntigravityQuotaDecoder.decode(data)
+        XCTAssertFalse(withheld.windows.contains { $0.id.rawValue == "antigravity.3p-weekly" })
+        XCTAssertEqual(withheld.withheld?.map(\.id.rawValue), ["antigravity.3p-weekly"])
+        XCTAssertEqual(withheld.withheld?.map(\.reason), [.unavailable])
         let enabled = try argonPayloadFromUntouchedCapture { buckets in buckets[0]["disabled"] = false }
         XCTAssertNil(try windowNamed("3p-weekly", in: AntigravityQuotaDecoder.decode(enabled)).resetsAt)
     }

@@ -33,6 +33,7 @@ public enum AntigravityQuotaDecoder {
         }
 
         var windows: [UsageWindow] = []
+        var disabledBuckets: [DisabledBucket] = []
         var seenWindowIDs = Set<String>()
         var seenPoolPeriods = Set<String>()
         var poolDisplayNames: [QuotaPool: String] = [:]
@@ -48,7 +49,7 @@ public enum AntigravityQuotaDecoder {
             }
 
             for bucket in buckets {
-                let window = try parseBucket(
+                let parsed = try parseBucket(
                     bucket: bucket,
                     groupDisplayName: groupDisplayName,
                     poolDisplayNames: &poolDisplayNames,
@@ -56,7 +57,10 @@ public enum AntigravityQuotaDecoder {
                     seenWindowIDs: &seenWindowIDs,
                     seenPoolPeriods: &seenPoolPeriods
                 )
-                windows.append(window)
+                switch parsed {
+                case .enabled(let window): windows.append(window)
+                case .disabled(let disabled): disabledBuckets.append(disabled)
+                }
             }
         }
 
@@ -70,7 +74,41 @@ public enum AntigravityQuotaDecoder {
             .sorted { poolOrder.firstIndex(of: $0.rawValue)! < poolOrder.firstIndex(of: $1.rawValue)! }
             .map { pool in QuotaPoolInfo(pool: pool, displayName: poolDisplayNames[pool]!) }
 
-        return ProviderReading(windows: applyPayloadIdleRule(to: windows), pools: pools)
+        // The reason needs every bucket parsed, because the order of buckets is not part of the contract.
+        let withheld = disabledBuckets.map { withheldWindow(for: $0, enabledWindows: windows) }
+        return ProviderReading(
+            windows: applyPayloadIdleRule(to: windows),
+            pools: pools,
+            withheld: withheld.isEmpty ? nil : withheld
+        )
+    }
+
+    private enum ParsedBucket {
+        case enabled(UsageWindow)
+        case disabled(DisabledBucket)
+    }
+
+    /// A bucket Antigravity marks `disabled`, identified but not read further.
+    private struct DisabledBucket {
+        let id: WindowID
+        let pool: QuotaPool
+        let period: QuotaPeriod
+        let displayLabel: String
+    }
+
+    /// Only a 5h limit can be blocked by its week. The test is exactly 100% used, which the card shows as "0% left", so the
+    /// reason never disagrees with the weekly row beside it. A week at 99.8% used gives `.unavailable`, which claims no cause.
+    private static func withheldWindow(for bucket: DisabledBucket, enabledWindows: [UsageWindow]) -> WithheldWindow {
+        let weeklyIsUsedUp = bucket.period == .session && enabledWindows.contains {
+            $0.pool == bucket.pool && $0.period == .weekly && $0.used.used == 100.0
+        }
+        return WithheldWindow(
+            id: bucket.id,
+            pool: bucket.pool,
+            period: bucket.period,
+            displayLabel: bucket.displayLabel,
+            reason: weeklyIsUsedUp ? .weeklyLimitReached : .unavailable
+        )
     }
 
     // Antigravity's window lengths, for a window's start. They live here because the domain does no period
@@ -108,6 +146,8 @@ public enum AntigravityQuotaDecoder {
     /// the card shows the percentage and claims neither a clock nor "rolls while idle". (Plan review, 31 Dec 2026. The
     /// 3p weekly window of 11 Oct 2026 was chained, and read as rolling once its 5h buckets were taken out.)
     ///
+    /// A disabled bucket takes no part either: `windows` does not hold it.
+    ///
     /// An untouched window has no reset, so it has no start and takes no part. It is already `.idleRolling` and is
     /// returned unchanged, in its place. Since 24 Nov 2026 the untouched 3p buckets carry no reset, so the rule has lost
     /// them as comparators. On Mark's history from 16 Oct to 24 Nov 2026, removing every 0% 3p reset turns 261 of 7,858
@@ -140,7 +180,7 @@ public enum AntigravityQuotaDecoder {
         poolsInOrder: inout [QuotaPool],
         seenWindowIDs: inout Set<String>,
         seenPoolPeriods: inout Set<String>
-    ) throws -> UsageWindow {
+    ) throws -> ParsedBucket {
         guard let windowRaw = bucket["window"] else {
             throw ReadFailure.invalidPayload("Bucket missing 'window'")
         }
@@ -211,6 +251,13 @@ public enum AntigravityQuotaDecoder {
             poolsInOrder.append(pool)
         }
 
+        // Antigravity's own Settings hide the percentage of a disabled bucket (SURVEY.md, `rOr` and `g2a`). Its fraction and
+        // reset are not read, because nothing from them is published. It has passed every identity check above, and it
+        // counts towards the exact window set.
+        if try isDisabled(bucket, bucketId: bucketId) {
+            return .disabled(DisabledBucket(id: windowID, pool: pool, period: period, displayLabel: displayLabel))
+        }
+
         guard let fractionNum = bucket["remainingFraction"] as? NSNumber,
               CFGetTypeID(fractionNum as CFTypeRef) != CFBooleanGetTypeID() else {
             throw ReadFailure.invalidPayload("Bucket '\(bucketId)' missing or invalid remainingFraction (boolean rejected)")
@@ -232,15 +279,9 @@ public enum AntigravityQuotaDecoder {
             guard fraction == 1.0 else {
                 throw ReadFailure.invalidPayload("Bucket '\(bucketId)' has no resetTime but is in use (remainingFraction \(fraction))")
             }
-            // Antigravity's own Settings hide the percentage of a disabled bucket (SURVEY.md, `rOr` and `g2a`). A
-            // disabled bucket with no reset is not known to be available, so 100% left would be a guess. Never seen
-            // yet. It fails rather than shows (Codex code review, 25 Nov 2026).
-            guard (bucket["disabled"] as? Bool) != true else {
-                throw ReadFailure.invalidPayload("Bucket '\(bucketId)' is disabled and has no resetTime")
-            }
-            return UsageWindow.untouched(
+            return .enabled(UsageWindow.untouched(
                 id: windowID, pool: pool, period: period, displayLabel: displayLabel, length: windowLength(of: period)
-            )
+            ))
         }
         guard let resetTimeStr = bucket["resetTime"] as? String else {
             throw ReadFailure.invalidPayload("Bucket '\(bucketId)' resetTime is not a string")
@@ -257,7 +298,7 @@ public enum AntigravityQuotaDecoder {
         // no reset, so a window the rule cannot settle shows no clock rather than a wrong one.
         let semantics: WindowSemantics = .unknown
 
-        return UsageWindow(
+        return .enabled(UsageWindow(
             id: windowID,
             pool: pool,
             period: period,
@@ -266,7 +307,17 @@ public enum AntigravityQuotaDecoder {
             resetsAt: resetTime,
             semantics: semantics,
             length: windowLength(of: period)
-        )
+        ))
+    }
+
+    /// Absent means enabled. The type is checked because `1 as? Bool` succeeds: `JSONSerialization` gives an NSNumber for
+    /// both a number and a boolean.
+    private static func isDisabled(_ bucket: [String: Any], bucketId: String) throws -> Bool {
+        guard let raw = bucket["disabled"] else { return false }
+        guard let flag = raw as? NSNumber, CFGetTypeID(flag as CFTypeRef) == CFBooleanGetTypeID() else {
+            throw ReadFailure.invalidPayload("Bucket '\(bucketId)' disabled is not a boolean")
+        }
+        return flag.boolValue
     }
 }
 

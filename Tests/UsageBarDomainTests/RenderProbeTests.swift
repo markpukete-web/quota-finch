@@ -82,6 +82,8 @@ final class RenderProbeTests: XCTestCase {
             "popover_antigravity_free", "popover_antigravity_free_details",
             "popover_antigravity_free_untouched", "popover_antigravity_free_untouched_details",
             "popover_antigravity_free_unknown_reset", "popover_antigravity_both_weekly",
+            "popover_antigravity_5h_blocked", "popover_antigravity_3p_5h_blocked",
+            "popover_antigravity_weekly_unavailable",
             "popover_codex_unused_session", "popover_codex_unused_session_details", "popover_pace_tick_ends",
             "popover_pace_tick_over_warning_fills",
             "popover_showcase_high_contrast_light", "popover_showcase_high_contrast_dark",
@@ -124,7 +126,7 @@ final class RenderProbeTests: XCTestCase {
         let settingsFiles = settingsBaseNames.flatMap { ["\($0)-dark.png", "\($0)-light.png"] }
         let expectedFiles = iconFiles + aboutFiles + popoverFiles + settingsFiles
 
-        XCTAssertEqual(expectedFiles.count, 234)
+        XCTAssertEqual(expectedFiles.count, 240)
         for file in expectedFiles {
             let fileURL = tempDir.appendingPathComponent(file)
             XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path), "Expected \(file) to exist")
@@ -143,6 +145,12 @@ final class RenderProbeTests: XCTestCase {
             try Data(contentsOf: tempDir.appendingPathComponent("popover_antigravity_\($0)-light.png"))
         }
         XCTAssertEqual(Set(weeklyOnlyImages).count, weeklyOnlyNames.count, "each weekly-only render must differ")
+        // The same check for the three withheld-limit scenarios, which also share one helper.
+        let withheldNames = ["5h_blocked", "3p_5h_blocked", "weekly_unavailable"]
+        let withheldImages = try withheldNames.map {
+            try Data(contentsOf: tempDir.appendingPathComponent("popover_antigravity_\($0)-light.png"))
+        }
+        XCTAssertEqual(Set(withheldImages).count, withheldNames.count, "each withheld-limit render must differ")
         let removed = ["app_icon.png"] + ["16x16", "32x32", "128x128", "256x256", "512x512"].flatMap { ["icon_\($0).png", "icon_\($0)@2x.png"] }
         XCTAssertEqual(removed.count, 11)
         for file in removed {

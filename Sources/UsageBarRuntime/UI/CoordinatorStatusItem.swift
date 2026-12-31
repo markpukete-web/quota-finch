@@ -1384,7 +1384,7 @@ public final class CoordinatorStatusItem: ObservableObject {
         let isWarning: Bool
 
         let snapshot = state.lastGood
-        let isReadingExpired = snapshot.map { !Eligibility.isSnapshotCurrent(readAt: $0.readAt, now: now) || $0.windows.isEmpty } ?? false
+        let isReadingExpired = snapshot.map { CoordinatorStatusItem.isReadingExpired($0, now: now) } ?? false
 
         switch state.status {
         case .refreshing:
@@ -2122,7 +2122,7 @@ public final class CoordinatorStatusItem: ObservableObject {
                 continue
             }
             if let snapshot = state.lastGood {
-                let acceptedPools = Set(snapshot.windows.map(\.pool))
+                let acceptedPools = snapshot.reportedPools
                 if let currentExpanded = expandedPools[provider] {
                     expandedPools[provider] = currentExpanded.intersection(acceptedPools)
                 }
@@ -2147,7 +2147,7 @@ public final class CoordinatorStatusItem: ObservableObject {
 
     private func defaultUnmappedExpandedPools(for provider: ProviderID) -> Set<QuotaPool> {
         guard let snapshot = currentStates[provider]?.lastGood else { return [] }
-        return Set(snapshot.windows.map(\.pool))
+        return snapshot.reportedPools
     }
 
     public func corePool(for provider: ProviderID) -> QuotaPool? {
@@ -2239,12 +2239,12 @@ public final class CoordinatorStatusItem: ObservableObject {
             let showsInactive = desc?.presentation.showsInactiveSessionWhenAbsent ?? true
 
             // A reading is expired when its read timestamp is in the future or older than
-            // the staleness limit (1800s), or when the snapshot holds no windows at all (which
+            // the staleness limit (1800s), or when the snapshot reports no limit at all (which
             // has nothing that could be resetting, retaining today's "Reading expired" notice).
             // As Codex identified on 23 Sep 2026, a passed reset is not an expired reading: a fresh
             // snapshot whose core windows have all passed reset must reach makeDisplayRows to
             // display "Resetting…" rather than "Reading expired".
-            let isReadingExpired = snapshot.map { !Eligibility.isSnapshotCurrent(readAt: $0.readAt, now: now) || $0.windows.isEmpty } ?? false
+            let isReadingExpired = snapshot.map { CoordinatorStatusItem.isReadingExpired($0, now: now) } ?? false
             let headerAgeText: String?
             if let lastSuccess = state.lastSuccess {
                 let ageSec = max(0, now.timeIntervalSince(lastSuccess.at))
@@ -2323,101 +2323,81 @@ public final class CoordinatorStatusItem: ObservableObject {
 
                     let isMapped = corePool(for: provider) != nil
                     let acceptedWindows = snapshot?.windows ?? []
+                    let withheld = snapshot?.withheld ?? []
+                    // A stored reading can lack pool names. Every reported pool still gets its rows, under its id.
+                    let poolInfos = !pools.isEmpty
+                        ? pools
+                        : (snapshot?.reportedPools ?? []).sorted { $0.rawValue < $1.rawValue }
+                            .map { QuotaPoolInfo(pool: $0, displayName: $0.rawValue) }
 
                     if isMapped {
                         let corePoolWindows = eligible.filter { $0.pool == corePool(for: provider) }
                         let coreAcceptedWindows = acceptedWindows.filter { $0.pool == corePool(for: provider) }
+                        let coreWithheld = withheld.filter { $0.pool == corePool(for: provider) }
                         coreSessionReported = coreAcceptedWindows.contains { $0.period == .session }
+                            || coreWithheld.contains { $0.period == .session }
 
-                        let corePoolInfos: [QuotaPoolInfo]
-                        if !pools.isEmpty {
-                            corePoolInfos = pools.filter { $0.pool == corePool(for: provider) }
-                        } else {
-                            let corePools = Array(Set(acceptedWindows.map(\.pool).filter { $0 == corePool(for: provider) })).sorted { $0.rawValue < $1.rawValue }
-                            corePoolInfos = corePools.map { QuotaPoolInfo(pool: $0, displayName: $0.rawValue) }
-                        }
+                        let corePoolInfos = poolInfos.filter { $0.pool == corePool(for: provider) }
 
-                        if !coreAcceptedWindows.isEmpty {
+                        if !coreAcceptedWindows.isEmpty || !coreWithheld.isEmpty {
                             coreRows = CoordinatorStatusItem.makeDisplayRows(
                                 windows: corePoolWindows,
                                 pools: corePoolInfos,
                                 showsInactiveSessionWhenAbsent: showsInactive,
                                 acceptedSnapshotWindows: coreAcceptedWindows,
+                                withheld: coreWithheld,
                                 now: now
                             )
                         } else {
                             coreRows = []
                         }
 
-                        let secondaryPoolInfos: [QuotaPoolInfo]
-                        if !pools.isEmpty {
-                            secondaryPoolInfos = pools.filter { $0.pool != corePool(for: provider) }
-                        } else {
-                            let secPools = Array(Set(acceptedWindows.map(\.pool).filter { $0 != corePool(for: provider) })).sorted { $0.rawValue < $1.rawValue }
-                            secondaryPoolInfos = secPools.map { QuotaPoolInfo(pool: $0, displayName: $0.rawValue) }
-                        }
+                        let secondaryPoolInfos = poolInfos.filter { $0.pool != corePool(for: provider) }
 
                         var secondaries: [PopoverSecondaryPoolViewModel] = []
                         for poolInfo in secondaryPoolInfos {
-                            let p = poolInfo.pool
-                            let poolEligibleWins = eligible.filter { $0.pool == p }
-                            guard !poolEligibleWins.isEmpty else { continue }
-
-                            let secDisplayName = CoordinatorStatusItem.sidePoolDisplayName(provider: provider, info: poolInfo)
-
-                            let highestUsed = poolEligibleWins.map(\.used.used).max() ?? 0
-                            let badge = UsageColorBand.severityBadgeText(for: highestUsed)
-                            let band = UsageColorBand.of(percentage: highestUsed)
-
-                            secondaries.append(
-                                PopoverSecondaryPoolViewModel(
-                                    pool: p,
-                                    displayName: secDisplayName,
-                                    windows: poolEligibleWins,
-                                    collapsedBadge: badge,
-                                    collapsedBand: band == .normal ? nil : band
-                                )
-                            )
+                            if let secondary = CoordinatorStatusItem.makeSecondaryPool(
+                                pool: poolInfo.pool,
+                                displayName: CoordinatorStatusItem.sidePoolDisplayName(provider: provider, info: poolInfo),
+                                eligible: eligible,
+                                accepted: acceptedWindows,
+                                withheld: withheld,
+                                now: now
+                            ) {
+                                secondaries.append(secondary)
+                            }
                         }
                         secondaryList = secondaries
 
                     } else {
                         coreRows = []
                         coreSessionReported = false
-                        let poolInfos = !pools.isEmpty ? pools : Array(Set(acceptedWindows.map(\.pool))).sorted { $0.rawValue < $1.rawValue }.map { QuotaPoolInfo(pool: $0, displayName: $0.rawValue) }
                         var secondaries: [PopoverSecondaryPoolViewModel] = []
                         for poolInfo in poolInfos {
-                            let p = poolInfo.pool
-                            let poolEligibleWins = eligible.filter { $0.pool == p }
-                            guard !poolEligibleWins.isEmpty else { continue }
-
-                            let highestUsed = poolEligibleWins.map(\.used.used).max() ?? 0
-                            let badge = UsageColorBand.severityBadgeText(for: highestUsed)
-                            let band = UsageColorBand.of(percentage: highestUsed)
-
-                            secondaries.append(
-                                PopoverSecondaryPoolViewModel(
-                                    pool: p,
-                                    displayName: poolInfo.displayName,
-                                    windows: poolEligibleWins,
-                                    collapsedBadge: badge,
-                                    collapsedBand: band == .normal ? nil : band
-                                )
-                            )
+                            if let secondary = CoordinatorStatusItem.makeSecondaryPool(
+                                pool: poolInfo.pool,
+                                displayName: poolInfo.displayName,
+                                eligible: eligible,
+                                accepted: acceptedWindows,
+                                withheld: withheld,
+                                now: now
+                            ) {
+                                secondaries.append(secondary)
+                            }
                         }
                         secondaryList = secondaries
                     }
 
                     // When coreRows and eligible are both empty, every window the provider reported has
-                    // passed its reset. (A reading with no windows never gets here: isReadingExpired
-                    // catches it above.)
+                    // passed its reset. (A reading that reports no limit never gets here: isReadingExpired
+                    // catches it above.) A side pool with only withheld limits has rows of its own.
                     // As Codex identified on 23 Sep 2026 (REVISE finding 2), mapped side-only providers
                     // (such as Antigravity without Gemini) or unmapped providers would otherwise show
                     // an empty body under "Updated 1m ago" with no explanatory text.
                     // We show "Resetting…" and not "Reading expired": the cached reading is fresh, but
                     // its windows have lapsed and we are waiting for the provider to report new limits.
                     // No hint is provided because a manual Refresh does not advance provider-side quota lag.
-                    if coreRows.isEmpty && eligible.isEmpty {
+                    if coreRows.isEmpty && eligible.isEmpty && secondaryList.isEmpty {
                         statusBlock = ProviderStatusBlockViewModel(
                             title: SingleProviderPopoverView.resettingTitle,
                             detail: "Waiting for the provider to report its new limits.",
@@ -2478,7 +2458,7 @@ public final class CoordinatorStatusItem: ObservableObject {
                 displayName: displayName,
                 // Antigravity's top numbers cover the Gemini pool only, while Claude and GPT models
                 // report in their own secondary pool below. The subtitle labels the Gemini numbers, so
-                // it hides when there are no eligible Gemini rows (such as secondary-only or unavailable
+                // it hides when there are no Gemini rows (such as secondary-only or unavailable
                 // states). Chosen by Mark, 23 Sep 2026.
                 subtitle: provider == .antigravity && !coreRows.isEmpty ? "Gemini models" : nil,
                 pools: pools,
@@ -2571,6 +2551,8 @@ public final class CoordinatorStatusItem: ObservableObject {
         case active(UsageWindow)
         case inactiveSession(pool: QuotaPool)
         case resetting(pool: QuotaPool, period: QuotaPeriod)
+        /// A limit the source marked unavailable. It says why in words and shows no number.
+        case withheld(WithheldWindow)
 
         public var id: String {
             switch self {
@@ -2580,6 +2562,8 @@ public final class CoordinatorStatusItem: ObservableObject {
                 return "\(pool.rawValue)/session/inactive"
             case .resetting(let pool, let period):
                 return "\(pool.rawValue)/\(period.rawValue)/resetting"
+            case .withheld(let limit):
+                return "\(limit.compositeIdentity)/withheld"
             }
         }
     }
@@ -2642,6 +2626,14 @@ public final class CoordinatorStatusItem: ObservableObject {
                 } else {
                     rest.append(row)
                 }
+            case .withheld(let limit):
+                if limit.period == .session && sessionSlot == nil {
+                    sessionSlot = .row(row)
+                } else if limit.period == .weekly && weekSlot == nil {
+                    weekSlot = .row(row)
+                } else {
+                    rest.append(row)
+                }
             }
         }
 
@@ -2684,7 +2676,7 @@ public final class CoordinatorStatusItem: ObservableObject {
                     col = "Week"
                 }
                 items.append(StatusRowItem(band: UsageColorBand.of(percentage: win.used), text: "\(col) \(badge.lowercased())"))
-            case .inactiveSession, .resetting:
+            case .inactiveSession, .resetting, .withheld:
                 continue
             }
         }
@@ -2704,21 +2696,34 @@ public final class CoordinatorStatusItem: ObservableObject {
         pools: [QuotaPoolInfo],
         showsInactiveSessionWhenAbsent: Bool = true,
         acceptedSnapshotWindows: [UsageWindow]? = nil,
+        withheld: [WithheldWindow] = [],
         now: Date
     ) -> [DisplayRow] {
-        let poolList = !pools.isEmpty ? pools.map(\.pool) : Array(Set(windows.map(\.pool))).sorted { $0.rawValue < $1.rawValue }
+        let poolList = !pools.isEmpty
+            ? pools.map(\.pool)
+            : Set(windows.map(\.pool)).union(withheld.map(\.pool)).sorted { $0.rawValue < $1.rawValue }
         var rows: [DisplayRow] = []
 
         for pool in poolList {
             let poolWindows = windows.filter { $0.pool == pool }
             let acceptedPoolWindows = acceptedSnapshotWindows?.filter { $0.pool == pool }
-            let poolIsPresent = !(acceptedPoolWindows ?? poolWindows).isEmpty
+            let poolWithheld = withheld.filter { $0.pool == pool }
+            let poolIsPresent = !(acceptedPoolWindows ?? poolWindows).isEmpty || !poolWithheld.isEmpty
+            let withheldRows = { (period: QuotaPeriod) in
+                poolWithheld.filter { $0.period == period }.map {
+                    CoordinatorStatusItem.withheldRow($0, accepted: acceptedPoolWindows ?? poolWindows, now: now)
+                }
+            }
+            // Kept out of `hadSessionInSnapshot`: that branch would add a second row, a false "Resetting…", because
+            // `allSatisfy` is true of an empty list.
+            let withheldSessionRows = withheldRows(.session)
 
             let acceptedSessionWindows = acceptedPoolWindows?.filter { $0.period == .session } ?? []
             let hadSessionInSnapshot = !acceptedSessionWindows.isEmpty
             let hasEligibleSession = poolWindows.contains { $0.period == .session }
 
-            if poolIsPresent && !hasEligibleSession && showsInactiveSessionWhenAbsent && !hadSessionInSnapshot {
+            if poolIsPresent && !hasEligibleSession && showsInactiveSessionWhenAbsent && !hadSessionInSnapshot
+                && withheldSessionRows.isEmpty {
                 rows.append(.inactiveSession(pool: pool))
             } else if hadSessionInSnapshot && !hasEligibleSession && acceptedSessionWindows.allSatisfy({ CoordinatorStatusItem.hasPassedReset($0, now: now) }) {
                 // On 23 Sep 2026, Antigravity session window reset but provider language server
@@ -2728,9 +2733,11 @@ public final class CoordinatorStatusItem: ObservableObject {
                 rows.append(.resetting(pool: pool, period: .session))
             }
 
+            rows += withheldSessionRows
             for win in poolWindows {
                 rows.append(.active(win))
             }
+            rows += withheldRows(.weekly)
 
             let acceptedWeeklyWindows = acceptedPoolWindows?.filter { $0.period == .weekly } ?? []
             let hadWeeklyInSnapshot = !acceptedWeeklyWindows.isEmpty
@@ -2743,6 +2750,49 @@ public final class CoordinatorStatusItem: ObservableObject {
         }
 
         return rows
+    }
+
+    /// The row for a withheld limit. "Weekly limit reached" is out of date once that week has reset, so the row then waits
+    /// for the next reading, as the weekly row beside it does. `accepted` is what the reading reported: the eligible
+    /// windows no longer hold a week past its reset.
+    private static func withheldRow(_ limit: WithheldWindow, accepted: [UsageWindow], now: Date) -> DisplayRow {
+        limit.isOutdated(byResetIn: accepted, at: now) ? .resetting(pool: limit.pool, period: limit.period) : .withheld(limit)
+    }
+
+    /// A side pool's section, or nil when the reading has nothing to show in it. A window past its reset has no row here,
+    /// unlike in the core pool.
+    private static func makeSecondaryPool(
+        pool: QuotaPool,
+        displayName: String,
+        eligible: [UsageWindow],
+        accepted: [UsageWindow],
+        withheld: [WithheldWindow],
+        now: Date
+    ) -> PopoverSecondaryPoolViewModel? {
+        let windows = eligible.filter { $0.pool == pool }
+        let poolWithheld = withheld.filter { $0.pool == pool }
+        guard !windows.isEmpty || !poolWithheld.isEmpty else { return nil }
+
+        let rows = [QuotaPeriod.session, .weekly].flatMap { period -> [DisplayRow] in
+            windows.filter { $0.period == period }.map { .active($0) }
+                + poolWithheld.filter { $0.period == period }.map { withheldRow($0, accepted: accepted, now: now) }
+        }
+        let highestUsed = windows.map(\.used.used).max() ?? 0
+        let band = UsageColorBand.of(percentage: highestUsed)
+        return PopoverSecondaryPoolViewModel(
+            pool: pool,
+            displayName: displayName,
+            windows: windows,
+            rows: rows,
+            collapsedBadge: UsageColorBand.severityBadgeText(for: highestUsed),
+            collapsedBand: band == .normal ? nil : band
+        )
+    }
+
+    /// Settings and the card both ask this, so they cannot disagree. A reading that reports no limit has nothing to show.
+    /// One whose limits are all withheld still says why.
+    static func isReadingExpired(_ snapshot: ProviderSnapshot, now: Date) -> Bool {
+        !Eligibility.isSnapshotCurrent(readAt: snapshot.readAt, now: now) || snapshot.reportedPools.isEmpty
     }
 
     /// An untouched window has no reset, so it has not passed one.
@@ -3364,14 +3414,23 @@ public final class CoordinatorStatusItem: ObservableObject {
             switch row {
             case .active(let win):
                 return win
-            case .inactiveSession, .resetting:
+            case .inactiveSession, .resetting, .withheld:
                 return nil
             }
+        }
+
+        // The side pool stands in when the core pool has no row to decide. A withheld core limit is a row, and it says the
+        // number is not known, so a healthy side pool must not turn it into "available".
+        let hasWithheldCoreLimit = provider.coreWindows.contains { row in
+            if case .withheld = row { return true }
+            return false
         }
 
         let decidingWindows: [UsageWindow]
         if !activeCoreWindows.isEmpty {
             decidingWindows = activeCoreWindows
+        } else if hasWithheldCoreLimit {
+            return .noReading
         } else {
             decidingWindows = provider.secondaryPools.flatMap(\.windows)
         }
@@ -3440,8 +3499,8 @@ public final class CoordinatorStatusItem: ObservableObject {
         if exhaustedCount > 0 {
             parts.append("\(exhaustedCount) exhausted")
         }
-        // "Unknown": these providers have no current quota windows, for any reason (a first read still running, a
-        // failed or rejected read, a reading past its 30-minute life, windows just past reset). "Not reporting" was
+        // "Unknown": these providers have no current number to decide by, for any reason (a first read still running, a
+        // failed or rejected read, a reading past its 30-minute life, windows just past reset, main limits withheld). "Not reporting" was
         // false for several of those, and "no reading" read as mechanical (Mark and Sol, 10 Oct 2026).
         if noReadingCount > 0 {
             parts.append("\(noReadingCount) unknown")
@@ -3454,7 +3513,10 @@ public struct PopoverSecondaryPoolViewModel: Identifiable, Equatable, Sendable {
     public var id: String { pool.rawValue }
     public let pool: QuotaPool
     public let displayName: String
+    /// The windows with a number. The badge and the folded value come from these.
     public let windows: [UsageWindow]
+    /// What the open section draws: the windows above, and any limit the source withheld.
+    public let rows: [CoordinatorStatusItem.DisplayRow]
     public let collapsedBadge: String?
     public let collapsedBand: UsageColorBand?
 
@@ -3462,12 +3524,14 @@ public struct PopoverSecondaryPoolViewModel: Identifiable, Equatable, Sendable {
         pool: QuotaPool,
         displayName: String,
         windows: [UsageWindow],
+        rows: [CoordinatorStatusItem.DisplayRow]? = nil,
         collapsedBadge: String? = nil,
         collapsedBand: UsageColorBand? = nil
     ) {
         self.pool = pool
         self.displayName = displayName
         self.windows = windows
+        self.rows = rows ?? windows.map { .active($0) }
         self.collapsedBadge = collapsedBadge
         self.collapsedBand = collapsedBand
     }
@@ -3592,7 +3656,13 @@ public struct PopoverProviderViewModel: Equatable, Sendable {
 
     /// Details holds the source, the session note and the idle rows as well as reset times. It used to need a reset row,
     /// so a reading with every window untouched lost all of it (plan review, 31 Dec 2026).
-    public var hasDetails: Bool { !eligibleWindows.isEmpty }
+    /// A withheld limit counts too: its reading still has a source.
+    public var hasDetails: Bool {
+        !eligibleWindows.isEmpty || (coreWindows + secondaryPools.flatMap(\.rows)).contains { row in
+            if case .withheld = row { return true }
+            return false
+        }
+    }
 
     /// What the account holds beside its quota windows, one labelled row each, under the bars. They were one joined
     /// line until Mark questioned the grouping on 15 Oct 2026 (scratch/card-extras-2026-10-15/RESEARCH.md). Order: what

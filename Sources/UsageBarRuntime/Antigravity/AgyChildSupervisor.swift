@@ -469,7 +469,8 @@ public final class AgyChildSupervisor: @unchecked Sendable {
             respondingSource: RespondingSource(
                 id: Self.defaultSourceID,
                 displayName: Self.defaultSourceDisplayName
-            )
+            ),
+            withheld: reading.withheld
         )
     }
 

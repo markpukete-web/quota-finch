@@ -1197,6 +1197,72 @@ final class AntigravityForceRefreshTests: XCTestCase {
         }
     }
 
+    // MARK: - Withheld limits (plan 2027-01-01-antigravity-disabled-bucket.md, D5)
+
+    /// A reply that marks `gemini-5h` as disabled, with its reset or without.
+    private func disablingGemini5h(_ data: Data, keepsReset: Bool) throws -> Data {
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var response = try XCTUnwrap(root["response"] as? [String: Any])
+        var groups = try XCTUnwrap(response["groups"] as? [[String: Any]])
+        var buckets = try XCTUnwrap(groups[0]["buckets"] as? [[String: Any]])
+        XCTAssertEqual(buckets[0]["bucketId"] as? String, "gemini-5h")
+        buckets[0]["disabled"] = true
+        if !keepsReset { buckets[0]["resetTime"] = nil }
+        groups[0]["buckets"] = buckets
+        response["groups"] = groups
+        root["response"] = response
+        return try JSONSerialization.data(withJSONObject: root)
+    }
+
+    /// The server's own copy says 80% used. The forced answer is newer: it disables that limit, and the week is used up.
+    private func makeDisablingClient(at date: Date, keepsReset: Bool) throws -> RecordingAntigravityLoopbackClient {
+        let client = RecordingAntigravityLoopbackClient()
+        client.defaultCachedData = makeQuotaJSON(
+            gemini5hRemaining: 0.2, gemini5hReset: date.addingTimeInterval(3600),
+            geminiWeeklyReset: date.addingTimeInterval(86400))
+        client.defaultForcedData = try disablingGemini5h(makeQuotaJSON(
+            gemini5hRemaining: 0.9, gemini5hReset: date.addingTimeInterval(3600),
+            geminiWeeklyRemaining: 0, geminiWeeklyReset: date.addingTimeInterval(86400)), keepsReset: keepsReset)
+        return client
+    }
+
+    private func assertGemini5hIsWithheld(_ reading: ProviderReading, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(reading.windows.contains { $0.id.rawValue == "antigravity.gemini-5h" }, file: file, line: line)
+        XCTAssertEqual(reading.withheld?.map(\.id.rawValue), ["antigravity.gemini-5h"], file: file, line: line)
+        XCTAssertEqual(reading.withheld?.map(\.reason), [.weeklyLimitReached], file: file, line: line)
+        assertUsed(reading, id: "antigravity.gemini-weekly", expected: 100, file: file, line: line)
+    }
+
+    func testForcedAnswerThatDisablesALimitReplacesTheCachedNumber_AttachedServer() async throws {
+        let date = Date(timeIntervalSince1970: 1000)
+        for keepsReset in [true, false] {
+            let client = try makeDisablingClient(at: date, keepsReset: keepsReset)
+            let source = makeLoopbackSetup(client: client, wallClock: TestWallClock(date))
+            assertGemini5hIsWithheld(try await source.read(intent: .userInitiated))
+            XCTAssertEqual(client.calls, Self.cachedThenForced)
+        }
+    }
+
+    func testForcedAnswerThatDisablesALimitReplacesTheCachedNumber_FreshChild() async throws {
+        let date = Date(timeIntervalSince1970: 1000)
+        for keepsReset in [true, false] {
+            let client = try makeDisablingClient(at: date, keepsReset: keepsReset)
+            let harness = makeSupervisorHarness(client: client, wallClock: TestWallClock(date))
+            assertGemini5hIsWithheld(try await harness.supervisor.read(intent: .wake))
+            XCTAssertEqual(client.calls.filter { $0.forced }.count, 1)
+        }
+    }
+
+    func testForcedAnswerThatDisablesALimitReplacesTheCachedNumber_WarmChild() async throws {
+        let date = Date(timeIntervalSince1970: 1000)
+        for keepsReset in [true, false] {
+            let client = try makeDisablingClient(at: date, keepsReset: keepsReset)
+            let supervisor = makeSupervisorHarness(client: client, wallClock: TestWallClock(date)).supervisor
+            assertUsed(try await supervisor.read(intent: .scheduled), expected: 80) // Cold read, not forced.
+            assertGemini5hIsWithheld(try await supervisor.read(intent: .userInitiated))
+        }
+    }
+
     // MARK: - Untouched windows (plan 2026-11-25-antigravity-untouched-window.md, T9 and T9b)
 
     // T9. An untouched window has no reset, so it never makes a scheduled read force. A passed reset beside it still does.

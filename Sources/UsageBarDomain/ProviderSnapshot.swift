@@ -148,6 +148,8 @@ public struct ProviderReading: Hashable, Sendable, Codable {
     public let cloudCredit: CloudCredit?
     public let monthlySpend: MonthlySpend?
     public let purchasedCredit: PurchasedCredit?
+    /// Limits the source named but marked unavailable. nil when there are none, never empty.
+    public let withheld: [WithheldWindow]?
 
     public init(
         windows: [UsageWindow],
@@ -157,7 +159,8 @@ public struct ProviderReading: Hashable, Sendable, Codable {
         freeResets: FreeResets? = nil,
         cloudCredit: CloudCredit? = nil,
         monthlySpend: MonthlySpend? = nil,
-        purchasedCredit: PurchasedCredit? = nil
+        purchasedCredit: PurchasedCredit? = nil,
+        withheld: [WithheldWindow]? = nil
     ) {
         self.windows = windows
         self.pools = pools
@@ -167,6 +170,7 @@ public struct ProviderReading: Hashable, Sendable, Codable {
         self.cloudCredit = cloudCredit
         self.monthlySpend = monthlySpend
         self.purchasedCredit = purchasedCredit
+        self.withheld = withheld
     }
 }
 
@@ -186,6 +190,8 @@ public struct ProviderSnapshot: Hashable, Sendable, Codable {
     public let cloudCredit: CloudCredit?
     public let monthlySpend: MonthlySpend?
     public let purchasedCredit: PurchasedCredit?
+    /// Limits the source named but marked unavailable. nil when there are none, never empty.
+    public let withheld: [WithheldWindow]?
 
     private enum CodingKeys: String, CodingKey {
         case provider
@@ -199,6 +205,12 @@ public struct ProviderSnapshot: Hashable, Sendable, Codable {
         case cloudCredit
         case monthlySpend
         case purchasedCredit
+        case withheld
+    }
+
+    /// Every pool the source reported a limit in, whether or not it gave a number.
+    public var reportedPools: Set<QuotaPool> {
+        Set(windows.map(\.pool)).union((withheld ?? []).map(\.pool))
     }
 
     public init(
@@ -219,6 +231,7 @@ public struct ProviderSnapshot: Hashable, Sendable, Codable {
         self.cloudCredit = reading.cloudCredit
         self.monthlySpend = reading.monthlySpend
         self.purchasedCredit = reading.purchasedCredit
+        self.withheld = reading.withheld
     }
 
     public init(from decoder: Decoder) throws {
@@ -234,6 +247,7 @@ public struct ProviderSnapshot: Hashable, Sendable, Codable {
         let cloudCredit = try container.decodeIfPresent(CloudCredit.self, forKey: .cloudCredit)
         let monthlySpend = try container.decodeIfPresent(MonthlySpend.self, forKey: .monthlySpend)
         let purchasedCredit = try container.decodeIfPresent(PurchasedCredit.self, forKey: .purchasedCredit)
+        let withheld = try container.decodeIfPresent([WithheldWindow].self, forKey: .withheld)
 
         var seen = Set<WindowID>()
         for window in windows {
@@ -278,6 +292,15 @@ public struct ProviderSnapshot: Hashable, Sendable, Codable {
                     )
                 }
             }
+        }
+
+        if let withheld, let problem = Self.withheldProblem(withheld, provider: provider, windows: windows) {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: container.codingPath + [CodingKeys.withheld],
+                    debugDescription: problem
+                )
+            )
         }
 
         if case .balance(let raw) = credits, !CreditBalance.isValidBalance(raw) {
@@ -327,5 +350,48 @@ public struct ProviderSnapshot: Hashable, Sendable, Codable {
         self.cloudCredit = cloudCredit
         self.monthlySpend = monthlySpend
         self.purchasedCredit = purchasedCredit
+        self.withheld = withheld
+    }
+
+    /// Why a stored list of withheld limits is not one the Antigravity decoder could have written, or nil. Each rule has
+    /// its own message, so a corrupt file says which part was wrong.
+    private static func withheldProblem(
+        _ withheld: [WithheldWindow],
+        provider: ProviderID,
+        windows: [UsageWindow]
+    ) -> String? {
+        guard !withheld.isEmpty else { return "Withheld list is empty" }
+        guard provider == .antigravity else {
+            return "Only Antigravity may store withheld limits (provider \(provider.rawValue))"
+        }
+        var seen = Set<WindowID>()
+        for limit in withheld {
+            let id = limit.id.rawValue
+            guard AntigravityWindowIDs.all.contains(id) else {
+                return "Withheld limit \(id) is not a window Antigravity sends"
+            }
+            let expected = "antigravity.\(limit.pool.rawValue)-\(limit.period == .session ? "5h" : "weekly")"
+            guard id == expected else { return "Withheld limit \(id) should have the id \(expected)" }
+            guard seen.insert(limit.id).inserted else { return "Duplicate withheld limit \(id)" }
+            // History finds a window by its ID and the card by its pool and period, so neither may match.
+            guard !windows.contains(where: { $0.id == limit.id }) else {
+                return "Withheld limit \(id) shares its ID with a window that has a number"
+            }
+            guard !windows.contains(where: { $0.pool == limit.pool && $0.period == limit.period }) else {
+                return "Withheld limit \(id) also has a number"
+            }
+            // This also rejects the reason on a weekly limit: the weekly window it needs would share its pool and period.
+            if limit.reason == .weeklyLimitReached {
+                // The period needs no check: a session window here would share this limit's ID, or its pool and period.
+                let weekly = windows.first {
+                    $0.id.rawValue == "antigravity.\(limit.pool.rawValue)-weekly" && $0.pool == limit.pool
+                }
+                guard let weekly else { return "Withheld limit \(id) blames a weekly limit that is not in the reading" }
+                guard weekly.used.used == 100.0 else {
+                    return "Withheld limit \(id) blames a weekly limit that is not used up"
+                }
+            }
+        }
+        return nil
     }
 }

@@ -137,6 +137,10 @@ public enum HistoryWindowPresentation {
                 return label + " not reported — " + formatRange(from: from, to: to, span: span, timeZone: timeZone)
             case .pastReset:
                 return label + " resetting — " + formatRange(from: from, to: to, span: span, timeZone: timeZone)
+            case .withheld(.weeklyLimitReached):
+                return label + ": weekly limit reached — " + formatRange(from: from, to: to, span: span, timeZone: timeZone)
+            case .withheld(.unavailable):
+                return label + " unavailable — " + formatRange(from: from, to: to, span: span, timeZone: timeZone)
             }
         case let .off(from, until):
             // Stretches are clipped to the span, so `from == spanStart` means it began before the span and its

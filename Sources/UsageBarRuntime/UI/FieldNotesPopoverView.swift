@@ -451,10 +451,10 @@ public struct SingleProviderPopoverView: View {
                     }
                 )) {
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(pool.windows, id: \.compositeIdentity) { window in
-                            cellView(row: .active(window), provider: provider, secondaryPoolName: pool.displayName)
+                        ForEach(pool.rows) { row in
+                            cellView(row: row, provider: provider, secondaryPoolName: pool.displayName)
                         }
-                        let statusItems = CoordinatorStatusItem.statusRowItems(rows: pool.windows.map { .active($0) })
+                        let statusItems = CoordinatorStatusItem.statusRowItems(rows: pool.rows)
                         if !statusItems.isEmpty {
                             HStack(spacing: 12) {
                                 ForEach(statusItems) { item in
@@ -742,6 +742,30 @@ public struct SingleProviderPopoverView: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(a11yLabel)
+
+        case .withheld(let limit):
+            let poolName = secondaryPoolName ?? provider.pools.first(where: { $0.pool == limit.pool })?.displayName ?? limit.pool.rawValue
+            let a11yLabel = SingleProviderPopoverView.withheldSlotAccessibilityLabel(
+                providerName: provider.displayName,
+                poolName: poolName,
+                periodName: limit.period == .session ? "5-hour session" : "Weekly",
+                reason: limit.reason,
+                headerAgeText: provider.headerAgeText
+            )
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(CoordinatorStatusItem.windowLabel(for: limit.period))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.secondary)
+
+                Text(SingleProviderPopoverView.withheldTitle(limit.reason))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    // "Weekly limit reached" is wider than a half-width slot, so it wraps rather than ends in "…".
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(a11yLabel)
         }
     }
 
@@ -834,6 +858,25 @@ public struct SingleProviderPopoverView: View {
             a11yParts.append(age)
         }
         return a11yParts.joined(separator: ", ")
+    }
+
+    static func withheldTitle(_ reason: WithheldWindow.Reason) -> String {
+        switch reason {
+        case .weeklyLimitReached: return "Weekly limit reached"
+        case .unavailable: return "Unavailable"
+        }
+    }
+
+    static func withheldSlotAccessibilityLabel(
+        providerName: String,
+        poolName: String,
+        periodName: String,
+        reason: WithheldWindow.Reason,
+        headerAgeText: String?
+    ) -> String {
+        [providerName, poolName, periodName, withheldTitle(reason).lowercased(), headerAgeText]
+            .compactMap { $0 }
+            .joined(separator: ", ")
     }
 
     // MARK: - Theme & Color Helpers

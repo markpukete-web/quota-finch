@@ -431,7 +431,8 @@ public final class AntigravityLoopbackSource: AntigravitySource, Sendable {
         return ProviderReading(
             windows: effectiveReading.windows,
             pools: effectiveReading.pools,
-            respondingSource: RespondingSource(id: sourceID, displayName: sourceDisplayName)
+            respondingSource: RespondingSource(id: sourceID, displayName: sourceDisplayName),
+            withheld: effectiveReading.withheld
         )
     }
 

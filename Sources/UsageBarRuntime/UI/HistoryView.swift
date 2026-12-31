@@ -121,8 +121,14 @@ public enum HistoryPresentation {
 
     /// The line for a provider with no line to draw. The band shows where it was off.
     public static func noDataText(for provider: ProviderHistory, span: HistorySpan, spanStart: Date) -> String {
-        if provider.offStretches.isEmpty { return "No readings in " + span.phrase }
-        return isOffWholeSpan(provider, spanStart: spanStart) ? "Off for " + span.phrase : "No readings while on"
+        if isOffWholeSpan(provider, spanStart: spanStart) { return "Off for " + span.phrase }
+        // A read can succeed and leave nothing to draw: every main limit was withheld, or was past its reset.
+        let hasReading = provider.events.contains {
+            if case .reading = $0.kind { return true }
+            return false
+        }
+        return (hasReading ? "No percentages " : "No readings ")
+            + (provider.offStretches.isEmpty ? "in " + span.phrase : "while on")
     }
 
     @MainActor

@@ -79,6 +79,7 @@ public struct HistoryFailure: Equatable, Sendable {
 public enum WindowAbsence: Equatable, Sendable {
     case missing     // not in the snapshot
     case pastReset   // in the snapshot, but at or past its reset (slice 1 rule 4)
+    case withheld(WithheldWindow.Reason)   // in the snapshot with no number: the source marked it unavailable
 }
 
 /// One break in a provider's history, for the History window's list. Every item describes what the sample files
@@ -538,6 +539,10 @@ public enum UsageHistoryBuilder {
                                 observedCoreWindows[w.id] = (latestPeriod: w.period, latestDisplayLabel: w.displayLabel)
                             }
                         }
+                        // A limit withheld for the whole span is still named in the list, with no line to draw.
+                        for limit in snap.withheld ?? [] where corePool == nil || limit.pool == corePool {
+                            observedCoreWindows[limit.id] = (latestPeriod: limit.period, latestDisplayLabel: limit.displayLabel)
+                        }
                     }
                 }
             }
@@ -619,10 +624,14 @@ public enum UsageHistoryBuilder {
                 // Rule 4: No active session & Rule 5: Window absent (only when canChart)
                 if canChart { // rule 4 & 5 check
                     let coreWindows = sample.snapshot?.windows.filter { corePool == nil || $0.pool == corePool } ?? []
+                    let coreWithheld = sample.snapshot?.withheld?.filter { corePool == nil || $0.pool == corePool } ?? []
+                    // A withheld session was reported, so it is not "No active session".
+                    let hasReportedSession = coreWindows.contains { $0.period == .session }
+                        || coreWithheld.contains { $0.period == .session }
 
                     // Rule 4
                     if sessionAbsentMeansInactive {
-                        let satisfiesRule4 = (outcomeTreatment == .reading) && !coreWindows.isEmpty && !coreWindows.contains { $0.period == .session }
+                        let satisfiesRule4 = (outcomeTreatment == .reading) && !coreWindows.isEmpty && !hasReportedSession
                         if satisfiesRule4 {
                             if isGapFromPrev {
                                 if let run = currentNoActiveSessionRun {
@@ -646,7 +655,7 @@ public enum UsageHistoryBuilder {
 
                     // Rule 5
                     if outcomeTreatment == .reading {
-                        let readSatisfiesRule4 = sessionAbsentMeansInactive && !coreWindows.isEmpty && !coreWindows.contains { $0.period == .session }
+                        let readSatisfiesRule4 = sessionAbsentMeansInactive && !coreWindows.isEmpty && !hasReportedSession
 
                         for (winID, meta) in observedCoreWindows {
                             let matchingWindow = coreWindows.first { $0.id == winID }
@@ -657,7 +666,16 @@ public enum UsageHistoryBuilder {
                                     currentWindowAbsentRuns[winID] = nil
                                 }
                             } else {
-                                let absenceReason: WindowAbsence = (matchingWindow != nil) ? .pastReset : .missing
+                                let absenceReason: WindowAbsence
+                                if matchingWindow != nil {
+                                    absenceReason = .pastReset
+                                } else if let limit = coreWithheld.first(where: { $0.id == winID }) {
+                                    absenceReason = limit.isOutdated(byResetIn: coreWindows, at: t)
+                                        ? .pastReset
+                                        : .withheld(limit.reason)
+                                } else {
+                                    absenceReason = .missing
+                                }
                                 let isExceptedSession = (absenceReason == .missing && meta.latestPeriod == .session && readSatisfiesRule4)
 
                                 if isExceptedSession {

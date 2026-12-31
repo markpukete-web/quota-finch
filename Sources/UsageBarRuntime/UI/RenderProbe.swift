@@ -1451,6 +1451,11 @@ public enum RenderProbe {
         let (viewAntigravityFreeUntouchedDetails, _) = makeAntigravityWeeklyOnlyPopover(now: now, includes3p: false, expandsDetails: true, gemini: .untouched)
         let (viewAntigravityFreeUnknownReset, _) = makeAntigravityWeeklyOnlyPopover(now: now, includes3p: false, expandsDetails: true, gemini: .unusedWithReset)
         let (viewAntigravityBothWeekly, _) = makeAntigravityWeeklyOnlyPopover(now: now, includes3p: true, expandsDetails: true)
+        // 26. A limit Antigravity marks as disabled shows words and no number: Gemini's 5h limit behind a used-up week, the
+        // same in the side pool, and a week marked with no cause.
+        let (viewAntigravity5hBlocked, _) = makeAntigravityWithheldPopover(now: now, limit: .gemini5hBlocked)
+        let (viewAntigravity3p5hBlocked, _) = makeAntigravityWithheldPopover(now: now, limit: .threeP5hBlocked)
+        let (viewAntigravityWeeklyUnavailable, _) = makeAntigravityWithheldPopover(now: now, limit: .geminiWeeklyUnavailable)
         // Pace tick plan (2026-12-14), T7.
         let (viewCodexUnusedSession, _) = makeCodexUnusedSessionPopover(expandsDetails: false)
         let (viewCodexUnusedSessionDetails, _) = makeCodexUnusedSessionPopover(expandsDetails: true)
@@ -1508,6 +1513,9 @@ public enum RenderProbe {
             PopoverScenario(filename: "popover_antigravity_free_untouched_details.png", view: viewAntigravityFreeUntouchedDetails),
             PopoverScenario(filename: "popover_antigravity_free_unknown_reset.png", view: viewAntigravityFreeUnknownReset),
             PopoverScenario(filename: "popover_antigravity_both_weekly.png", view: viewAntigravityBothWeekly),
+            PopoverScenario(filename: "popover_antigravity_5h_blocked.png", view: viewAntigravity5hBlocked),
+            PopoverScenario(filename: "popover_antigravity_3p_5h_blocked.png", view: viewAntigravity3p5hBlocked),
+            PopoverScenario(filename: "popover_antigravity_weekly_unavailable.png", view: viewAntigravityWeeklyUnavailable),
             PopoverScenario(filename: "popover_codex_unused_session.png", view: viewCodexUnusedSession),
             PopoverScenario(filename: "popover_codex_unused_session_details.png", view: viewCodexUnusedSessionDetails, scrollToBottom: true),
             PopoverScenario(filename: "popover_pace_tick_ends.png", view: viewPaceTickEnds),
@@ -3446,6 +3454,7 @@ public enum RenderProbe {
         argonWeeklyUsed: Double? = nil,
         argonWeeklyResetsAt: Date? = nil,
         untouched: Set<String> = [],
+        disabled: Set<String> = [],
         weeklyOnly: Bool = false,
         omits3p: Bool = false
     ) -> ProviderSnapshot {
@@ -3455,8 +3464,10 @@ public enum RenderProbe {
         // payload idle rule. An explicit reset still wins: that is how a scenario draws a chained window.
         // Since 24 Nov 2026 an untouched bucket carries no resetTime at all. `untouched` names the bucket ids whose key
         // is left out. Each must be at 0% used. The idle rule has no start for them, so they are not comparators.
-        func resetPart(_ bucketId: String, _ reset: String) -> String {
-            untouched.contains(bucketId) ? "" : ",\n                    \"resetTime\": \"\(reset)\""
+        // `disabled` names the bucket ids marked `"disabled": true`. The decoder withholds their number.
+        func resetAndDisabledParts(_ bucketId: String, _ reset: String) -> String {
+            (untouched.contains(bucketId) ? "" : ",\n                    \"resetTime\": \"\(reset)\"")
+                + (disabled.contains(bucketId) ? ",\n                    \"disabled\": true" : "")
         }
         let fetchedAt = readAt ?? now.addingTimeInterval(-60)
         func defaultReset(used: Double, inUseOffset: TimeInterval, length: TimeInterval) -> Date {
@@ -3507,7 +3518,7 @@ public enum RenderProbe {
                     "bucketId": "\(bucketId)",
                     "displayName": "Five Hour Limit Remaining",
                     "window": "5h",
-                    "remainingFraction": \(fraction)\(resetPart(bucketId, reset))
+                    "remainingFraction": \(fraction)\(resetAndDisabledParts(bucketId, reset))
                   }
             """
         }
@@ -3522,7 +3533,7 @@ public enum RenderProbe {
                     "bucketId": "3p-weekly",
                     "displayName": "Weekly Limit Remaining",
                     "window": "weekly",
-                    "remainingFraction": \(f3pWk)\(resetPart("3p-weekly", r3pWk))
+                    "remainingFraction": \(f3pWk)\(resetAndDisabledParts("3p-weekly", r3pWk))
                   }\(fiveHourBucket("3p-5h", fraction: f3p5h, reset: r3p5h))
                 ]
               }
@@ -3540,7 +3551,7 @@ public enum RenderProbe {
                     "bucketId": "gemini-weekly",
                     "displayName": "Weekly Limit Remaining",
                     "window": "weekly",
-                    "remainingFraction": \(fGeminiWk)\(resetPart("gemini-weekly", rGeminiWk))
+                    "remainingFraction": \(fGeminiWk)\(resetAndDisabledParts("gemini-weekly", rGeminiWk))
                   }\(fiveHourBucket("gemini-5h", fraction: fGemini5h, reset: rGemini5h))
                 ]
               }\(threePGroup)\(argonGroup)
@@ -3791,6 +3802,41 @@ public enum RenderProbe {
         }
         if expandsDetails {
             statusItem.toggleResetTimesExpanded(provider: .antigravity)
+        }
+        return (SingleProviderPopoverView(model: statusItem), statusItem)
+    }
+
+    /// Which limit `makeAntigravityWithheldPopover` marks as disabled.
+    enum WithheldLimit { case gemini5hBlocked, threeP5hBlocked, geminiWeeklyUnavailable }
+
+    /// Antigravity alone with one limit marked `disabled`. The values are invented: no reply with a disabled limit has been
+    /// captured. The "Claude / GPT models" pool is open when its own limit is the one marked. Internal so a test can read
+    /// the popover it builds.
+    static func makeAntigravityWithheldPopover(
+        now: Date,
+        limit: WithheldLimit
+    ) -> (SingleProviderPopoverView, CoordinatorStatusItem) {
+        let (statusItem, _, _) = makeHarness(now: now, pinned: [.antigravity], onlyPinnedReaders: true)
+        let disabled: String
+        switch limit {
+        case .gemini5hBlocked: disabled = "gemini-5h"
+        case .threeP5hBlocked: disabled = "3p-5h"
+        case .geminiWeeklyUnavailable: disabled = "gemini-weekly"
+        }
+        let agSnapshot = makeAntigravitySnapshot(
+            now: now,
+            gemini5hUsed: 40,
+            geminiWeeklyUsed: limit == .gemini5hBlocked ? 100 : 30,
+            threeP5hUsed: 20,
+            threePWeeklyUsed: limit == .threeP5hBlocked ? 100 : 10,
+            readAt: now.addingTimeInterval(-60),
+            disabled: [disabled]
+        )
+        statusItem.updateUI(states: [
+            .antigravity: ProviderState(lastGood: agSnapshot, status: .live)
+        ])
+        if limit == .threeP5hBlocked {
+            statusItem.togglePoolExpanded(provider: .antigravity, pool: try! QuotaPool(validating: "3p"))
         }
         return (SingleProviderPopoverView(model: statusItem), statusItem)
     }
