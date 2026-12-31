@@ -243,6 +243,14 @@ HELPER_PLIST
   # buffers, and the allocator kept them: 346 MiB footprint with 37 MiB live after the first read, 51 MiB with this set
   # and four files at once (16 Nov, scratch/tokens-speed-memory-2026-11-16). The ledger reads four at once only when this
   # arrives (TokenLedger.fileWidth). Not on the helper: it never reads the token logs.
+  #
+  # NSAppTransportSecurity: plain http to 127.0.0.1 only, for the agy child the app starts, which serves plain http
+  # only from agy 1.5.32 (plan 2026-12-17-agy-child-plain-http.md). Apple: "In iOS 17, iPadOS 17, and macOS 14, ATS no
+  # longer allows connections to IP addresses by default" (NSAllowsLocalNetworking). Measured 17 Dec on macOS 27.2.1
+  # (scratch/ats-loopback-exception-2026-12-17/probe/result-2026-12-17-https.txt): ATS refuses plain http to 192.0.2.1
+  # and lets 127.0.0.1 through with or without this key. macOS 14 to 26 are not measured, so the key covers them. One
+  # address, not NSAllowsLocalNetworking, which opens every IP address, .local name and unqualified name. Not on the
+  # helper: it makes no loopback request.
   cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -261,6 +269,7 @@ HELPER_PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>LSEnvironment</key><dict><key>MallocLargeCache</key><string>0</string></dict>
+  <key>NSAppTransportSecurity</key><dict><key>NSExceptionDomains</key><dict><key>127.0.0.1</key><dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict></dict></dict>
 </dict>
 </plist>
 PLIST

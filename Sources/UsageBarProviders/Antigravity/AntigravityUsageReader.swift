@@ -77,7 +77,11 @@ public final class AntigravityUsageReader: UsageReader, Sendable {
             displayName: "Antigravity",
             compactLabel: "AG",
             accessibilityName: "Antigravity",
-            corePool: geminiPoolID
+            corePool: geminiPoolID,
+            // In every saved reply from a paid account the 5h bucket is there even when nobody has used it.
+            // So an absent one is not an idle session, and "No active session" would claim a limit the reply did not
+            // name. "Not reported" is all the app knows (31 Dec 2026).
+            showsInactiveSessionWhenAbsent: false
         ),
         source: try! SourceID(validating: "antigravity.local.quota-summary"),
         sourceDisplayName: "Antigravity Language Server",

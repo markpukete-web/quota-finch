@@ -1442,6 +1442,15 @@ public enum RenderProbe {
         // pool expanded, then again scrolled to the bottom so the Details rows are seen.
         let (viewAntigravityUntouched3p, _) = makeAntigravityUntouched3pPopover(now: now, expandsDetails: false)
         let (viewAntigravityUntouched3pDetails, _) = makeAntigravityUntouched3pPopover(now: now, expandsDetails: true)
+        // 25. Plans with weekly limits only. The free plan (Gemini weekly alone): used and untouched, each folded and with
+        // Details, and unused with a reset the decoder cannot read as rolling. The two-group shape, reported for
+        // Google AI Plus: a weekly limit for each group.
+        let (viewAntigravityFree, _) = makeAntigravityWeeklyOnlyPopover(now: now, includes3p: false, expandsDetails: false)
+        let (viewAntigravityFreeDetails, _) = makeAntigravityWeeklyOnlyPopover(now: now, includes3p: false, expandsDetails: true)
+        let (viewAntigravityFreeUntouched, _) = makeAntigravityWeeklyOnlyPopover(now: now, includes3p: false, expandsDetails: false, gemini: .untouched)
+        let (viewAntigravityFreeUntouchedDetails, _) = makeAntigravityWeeklyOnlyPopover(now: now, includes3p: false, expandsDetails: true, gemini: .untouched)
+        let (viewAntigravityFreeUnknownReset, _) = makeAntigravityWeeklyOnlyPopover(now: now, includes3p: false, expandsDetails: true, gemini: .unusedWithReset)
+        let (viewAntigravityBothWeekly, _) = makeAntigravityWeeklyOnlyPopover(now: now, includes3p: true, expandsDetails: true)
         // Pace tick plan (2026-12-14), T7.
         let (viewCodexUnusedSession, _) = makeCodexUnusedSessionPopover(expandsDetails: false)
         let (viewCodexUnusedSessionDetails, _) = makeCodexUnusedSessionPopover(expandsDetails: true)
@@ -1493,6 +1502,12 @@ public enum RenderProbe {
             PopoverScenario(filename: "popover_antigravity_all_unused.png", view: viewAntigravityAllUnused),
             PopoverScenario(filename: "popover_antigravity_untouched_3p.png", view: viewAntigravityUntouched3p),
             PopoverScenario(filename: "popover_antigravity_untouched_3p_details.png", view: viewAntigravityUntouched3pDetails, scrollToBottom: true),
+            PopoverScenario(filename: "popover_antigravity_free.png", view: viewAntigravityFree),
+            PopoverScenario(filename: "popover_antigravity_free_details.png", view: viewAntigravityFreeDetails),
+            PopoverScenario(filename: "popover_antigravity_free_untouched.png", view: viewAntigravityFreeUntouched),
+            PopoverScenario(filename: "popover_antigravity_free_untouched_details.png", view: viewAntigravityFreeUntouchedDetails),
+            PopoverScenario(filename: "popover_antigravity_free_unknown_reset.png", view: viewAntigravityFreeUnknownReset),
+            PopoverScenario(filename: "popover_antigravity_both_weekly.png", view: viewAntigravityBothWeekly),
             PopoverScenario(filename: "popover_codex_unused_session.png", view: viewCodexUnusedSession),
             PopoverScenario(filename: "popover_codex_unused_session_details.png", view: viewCodexUnusedSessionDetails, scrollToBottom: true),
             PopoverScenario(filename: "popover_pace_tick_ends.png", view: viewPaceTickEnds),
@@ -3430,7 +3445,9 @@ public enum RenderProbe {
         threePWeeklyResetsAt: Date? = nil,
         argonWeeklyUsed: Double? = nil,
         argonWeeklyResetsAt: Date? = nil,
-        untouched: Set<String> = []
+        untouched: Set<String> = [],
+        weeklyOnly: Bool = false,
+        omits3p: Bool = false
     ) -> ProviderSnapshot {
         let iso = ISO8601DateFormatter()
         // Antigravity reported a dated unused window's reset as its last fetch plus the window length, so dated unused
@@ -3481,6 +3498,36 @@ public enum RenderProbe {
             argonGroup = ""
         }
 
+        // A plan with weekly limits only sends no 5h bucket in either group. The 5h values are then ignored.
+        func fiveHourBucket(_ bucketId: String, fraction: Double, reset: String) -> String {
+            guard !weeklyOnly else { return "" }
+            return """
+            ,
+                  {
+                    "bucketId": "\(bucketId)",
+                    "displayName": "Five Hour Limit Remaining",
+                    "window": "5h",
+                    "remainingFraction": \(fraction)\(resetPart(bucketId, reset))
+                  }
+            """
+        }
+
+        let threePGroup = omits3p ? "" : """
+            ,
+              {
+                "displayName": "Claude and GPT models",
+                "description": "Models within this group: Claude Opus, Claude Sonnet, GPT-OSS",
+                "buckets": [
+                  {
+                    "bucketId": "3p-weekly",
+                    "displayName": "Weekly Limit Remaining",
+                    "window": "weekly",
+                    "remainingFraction": \(f3pWk)\(resetPart("3p-weekly", r3pWk))
+                  }\(fiveHourBucket("3p-5h", fraction: f3p5h, reset: r3p5h))
+                ]
+              }
+            """
+
         let payload = """
         {
           "response": {
@@ -3494,33 +3541,9 @@ public enum RenderProbe {
                     "displayName": "Weekly Limit Remaining",
                     "window": "weekly",
                     "remainingFraction": \(fGeminiWk)\(resetPart("gemini-weekly", rGeminiWk))
-                  },
-                  {
-                    "bucketId": "gemini-5h",
-                    "displayName": "Five Hour Limit Remaining",
-                    "window": "5h",
-                    "remainingFraction": \(fGemini5h)\(resetPart("gemini-5h", rGemini5h))
-                  }
+                  }\(fiveHourBucket("gemini-5h", fraction: fGemini5h, reset: rGemini5h))
                 ]
-              },
-              {
-                "displayName": "Claude and GPT models",
-                "description": "Models within this group: Claude Opus, Claude Sonnet, GPT-OSS",
-                "buckets": [
-                  {
-                    "bucketId": "3p-weekly",
-                    "displayName": "Weekly Limit Remaining",
-                    "window": "weekly",
-                    "remainingFraction": \(f3pWk)\(resetPart("3p-weekly", r3pWk))
-                  },
-                  {
-                    "bucketId": "3p-5h",
-                    "displayName": "Five Hour Limit Remaining",
-                    "window": "5h",
-                    "remainingFraction": \(f3p5h)\(resetPart("3p-5h", r3p5h))
-                  }
-                ]
-              }\(argonGroup)
+              }\(threePGroup)\(argonGroup)
             ]
           }
         }
@@ -3732,6 +3755,40 @@ public enum RenderProbe {
             .antigravity: ProviderState(lastGood: agSnapshot, status: .live)
         ])
         statusItem.togglePoolExpanded(provider: .antigravity, pool: try! QuotaPool(validating: "3p"))
+        if expandsDetails {
+            statusItem.toggleResetTimesExpanded(provider: .antigravity)
+        }
+        return (SingleProviderPopoverView(model: statusItem), statusItem)
+    }
+
+    /// The Gemini weekly bucket in `makeAntigravityWeeklyOnlyPopover`: 35% used, or 0% with no reset, or 0% with one.
+    enum WeeklyOnlyGemini { case used, untouched, unusedWithReset }
+
+    /// Antigravity alone on a plan with weekly limits only, so no 5h bucket. `includes3p` false is the free plan,
+    /// with no "Claude and GPT models" group. True is the shape reported for Google AI Plus, with that
+    /// group's weekly limit untouched and its pool expanded. The values are invented. Internal so a test can read the popover it builds.
+    static func makeAntigravityWeeklyOnlyPopover(
+        now: Date,
+        includes3p: Bool,
+        expandsDetails: Bool,
+        gemini: WeeklyOnlyGemini = .used
+    ) -> (SingleProviderPopoverView, CoordinatorStatusItem) {
+        let (statusItem, _, _) = makeHarness(now: now, pinned: [.antigravity], onlyPinnedReaders: true)
+        let agSnapshot = makeAntigravitySnapshot(
+            now: now,
+            gemini5hUsed: 0,
+            geminiWeeklyUsed: gemini == .used ? 35 : 0,
+            readAt: now.addingTimeInterval(-60),
+            untouched: gemini == .untouched ? ["gemini-weekly", "3p-weekly"] : ["3p-weekly"],
+            weeklyOnly: true,
+            omits3p: !includes3p
+        )
+        statusItem.updateUI(states: [
+            .antigravity: ProviderState(lastGood: agSnapshot, status: .live)
+        ])
+        if includes3p {
+            statusItem.togglePoolExpanded(provider: .antigravity, pool: try! QuotaPool(validating: "3p"))
+        }
         if expandsDetails {
             statusItem.toggleResetTimesExpanded(provider: .antigravity)
         }

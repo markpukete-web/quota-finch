@@ -212,4 +212,146 @@ final class HistoryTimingTests: XCTestCase {
         print("wrote 13,392, retained \(read.samples.count), built in \(String(format: "%.3f", seconds)) s")
         XCTAssertLessThan(seconds, 0.5, "Read and build took too long: \(seconds) s (budget: 0.5 s)")
     }
+
+    /// Plan 2027-01-01-keep-history-13-months.md. A folder at the 13-month limit must cost no more to read than one at
+    /// the old 40-day limit, and the first append of a day, which also prunes, must stay quick. Every provider reads
+    /// every 300 s all day, about 640 KB a day. Mark's largest real day was 1.13 MB, but the read time does not depend on
+    /// the size of a file that is not opened.
+    func testThirteenMonthsOfFilesCostNoMoreThanFortyDays() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["QF_TIMING"] == "1", "Requires QF_TIMING=1")
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("timing-13m-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // The new day is 1 April 2027, so the limit is 1 March 2026. The oldest file is one day past it, and the day
+        // before it was the last one kept, so this is what a daily append finds.
+        let newDay = try XCTUnwrap(FileUsageSampleLog.dayFormatter.date(from: "2027-04-01"))
+        let now = newDay.addingTimeInterval(-1)
+        let days = (1...397).map { newDay.addingTimeInterval(Double(-$0 * 86_400)) }
+        XCTAssertEqual(FileUsageSampleLog.dayFormatter.string(from: try XCTUnwrap(days.last)), "2026-02-28")
+
+        let templates = try Self.fullDayTemplates()
+        let fullDay = try Self.encodeFullDay(days[0], templates: templates)
+        for day in days.prefix(41) { try Self.write(fullDay, stampedFor: day, in: tempDir) }
+        let reader = FileUsageHistoryReader(directory: tempDir)
+        let fortyDays = fastestFullRead(reader, now: now)
+
+        for day in days.dropFirst(41) { try Self.write(fullDay, stampedFor: day, in: tempDir) }
+        let thirteenMonths = fastestFullRead(reader, now: now)
+
+        let names = try FileManager.default.contentsOfDirectory(atPath: tempDir.path)
+        let bytes = try names.reduce(0) { total, name in
+            let attributes = try FileManager.default.attributesOfItem(atPath: tempDir.appendingPathComponent(name).path)
+            return total + (try XCTUnwrap(attributes[.size] as? Int, "No size for \(name)"))
+        }
+
+        let log = FileUsageSampleLog(directory: tempDir)
+        let first = templates[0].sample(at: newDay)
+        let clock = ContinuousClock()
+        let append = Self.seconds(try clock.measure { try log.append(first) })
+        let after = Set(try FileManager.default.contentsOfDirectory(atPath: tempDir.path))
+        XCTAssertEqual(after.count, 397, "One new file and one pruned")
+        XCTAssertFalse(after.contains("samples-2026-02-28.jsonl"))
+
+        print(String(
+            format: "30d read: %.3f s with 41 files, %.3f s with 397. New-day append and prune: %.4f s. Folder: %.1f MB",
+            fortyDays, thirteenMonths, append, Double(bytes) / 1_000_000
+        ))
+        XCTAssertLessThan(thirteenMonths, fortyDays * 1.1 + 0.02, "The files past the span must not slow a read")
+        XCTAssertLessThan(append, 0.1, "The first append of a day, with its prune, took too long")
+    }
+
+    private struct DayTemplate {
+        let provider: ProviderID
+        let reading: ProviderReading
+        let source: SourceID
+        let sourceDisplayName: String
+
+        func sample(at t: Date) -> UsageSample {
+            let snapshot = ProviderSnapshot(
+                provider: provider, reading: reading, source: source, sourceDisplayName: sourceDisplayName, readAt: t
+            )
+            return UsageSample(v: 1, t: t, provider: provider, outcome: "live", snapshot: snapshot)
+        }
+    }
+
+    /// One reading per provider with the window counts the tests above use: Claude 3, Codex 1, Antigravity 4.
+    private static func fullDayTemplates() throws -> [DayTemplate] {
+        func template(
+            _ provider: ProviderID, source: String, name: String, pool: String, windows: [String]
+        ) throws -> DayTemplate {
+            let pool = QuotaPoolInfo(pool: try QuotaPool(validating: pool), displayName: name)
+            let windows = try windows.map { id in
+                UsageWindow(
+                    id: try WindowID(validating: id), pool: pool.pool, period: .weekly, displayLabel: "7d",
+                    used: try Percentage(used: 24.5), resetsAt: Date(timeIntervalSince1970: 1_787_875_200),
+                    semantics: .fixedBoundary
+                )
+            }
+            return DayTemplate(
+                provider: provider, reading: ProviderReading(windows: windows, pools: [pool]),
+                source: try SourceID(validating: source), sourceDisplayName: name
+            )
+        }
+        return [
+            try template(.claude, source: "claude.oauth.usage", name: "Claude CLI", pool: "claude.subscription",
+                         windows: ["claude.five-hour", "claude.seven-day", "claude.extra"]),
+            try template(.codex, source: "codex.oauth.usage", name: "Codex OAuth", pool: "codex.subscription",
+                         windows: ["codex.primary"]),
+            try template(.antigravity, source: "antigravity.local.probe", name: "Antigravity Loopback", pool: "gemini",
+                         windows: ["antigravity.gemini-weekly", "antigravity.gemini-5h",
+                                   "antigravity.3p-weekly", "antigravity.3p-5h"]),
+        ]
+    }
+
+    private struct EncodedDay {
+        let day: String
+        let lines: String
+    }
+
+    /// One day's file, 288 reads of each provider. Every other day is this one with its date changed, because encoding
+    /// all 343,008 readings would build a date formatter for each timestamp in them.
+    private static func encodeFullDay(_ day: Date, templates: [DayTemplate]) throws -> EncodedDay {
+        let encoder = CacheCoding.encoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var lines = ""
+        for read in 0..<288 {
+            let t = day.addingTimeInterval(Double(read * 300))
+            for template in templates {
+                lines += String(decoding: try encoder.encode(template.sample(at: t)), as: UTF8.self) + "\n"
+            }
+        }
+        return EncodedDay(day: FileUsageSampleLog.dayFormatter.string(from: day), lines: lines)
+    }
+
+    /// The windows' reset time is on another day, so only the reading times move.
+    private static func write(_ encoded: EncodedDay, stampedFor day: Date, in directory: URL) throws {
+        let name = FileUsageSampleLog.dayFormatter.string(from: day)
+        let lines = encoded.lines.replacingOccurrences(of: "\"\(encoded.day)T", with: "\"\(name)T")
+        try Data(lines.utf8).write(to: directory.appendingPathComponent("samples-\(name).jsonl"))
+    }
+
+    /// The fastest of five reads, so that another process on the Mac does not decide the comparison. Every read must
+    /// return all 30 days of 864 readings: a failed or partial read is quick, and would otherwise win.
+    private func fastestFullRead(_ reader: FileUsageHistoryReader, now: Date) -> Double {
+        let clock = ContinuousClock()
+        var fastest = Double.infinity
+        for run in 0...5 {
+            var samples = 0, skippedLines = 0, unreadableFiles = 0
+            let duration = clock.measure {
+                let read = reader.read(span: .month, now: now)
+                (samples, skippedLines, unreadableFiles) = (read.samples.count, read.skippedLines, read.unreadableFiles)
+            }
+            XCTAssertEqual(samples, 25_920, "Run \(run)")
+            XCTAssertEqual(skippedLines, 0, "Run \(run)")
+            XCTAssertEqual(unreadableFiles, 0, "Run \(run)")
+            if run > 0 { fastest = min(fastest, Self.seconds(duration)) }   // run 0 warms the file cache
+        }
+        return fastest
+    }
+
+    private static func seconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+    }
 }

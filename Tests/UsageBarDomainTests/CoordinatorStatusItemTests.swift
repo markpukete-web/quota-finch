@@ -2714,7 +2714,7 @@ final class CoordinatorStatusItemTests: XCTestCase {
         }
         XCTAssertEqual(win.id.rawValue, "codex.secondary")
 
-        // 2. Default (Claude/Antigravity) policy: showsInactiveSessionWhenAbsent == true DOES produce inactiveSession row
+        // 2. Default (Claude) policy: showsInactiveSessionWhenAbsent == true DOES produce inactiveSession row
         let defaultRows = CoordinatorStatusItem.makeDisplayRows(
             windows: [weeklyWin],
             pools: [codexPool],

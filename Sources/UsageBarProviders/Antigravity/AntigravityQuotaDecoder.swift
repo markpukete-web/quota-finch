@@ -6,9 +6,14 @@ public enum AntigravityQuotaDecoder {
     private static let argonWeeklyWindowID = AntigravityWindowIDs.argonWeekly
     // "Gemini 4 Argon" first appeared in the payload at 2026-10-15T22:49:02Z. On 16 Oct 2026 Mark chose to accept both
     // shapes, so that a withdrawn Argon group does not blank the card. Each shape is an exact set. Nothing else passes.
+    // On 31 Dec 2026 Mark chose to show the weekly limit on plans that have no 5h limit. Before, the card failed on
+    // them. Two such shapes are known. A reply with only some of its 5h buckets still fails: no plan is known to send
+    // that.
     private static let acceptedWindowSets: [Set<String>] = [
         baseWindowIDs,
         baseWindowIDs.union([argonWeeklyWindowID]),
+        AntigravityWindowIDs.geminiWeeklyOnly,
+        AntigravityWindowIDs.bothWeeklyOnly,
     ]
     // The card lists secondary pools in snapshot order, and Mark chose Argon below "Claude / GPT models" (16 Oct 2026).
     // The order of groups in the payload is not part of the contract: a reordered payload would otherwise flip the sections.
@@ -98,6 +103,11 @@ public enum AntigravityQuotaDecoder {
     /// reads in 23 days, and Mark chose on 16 Oct 2026 to leave it open rather than keep state across reads.
     /// Evidence: scratch/antigravity-idle-rule-2026-10-16/FINDING.md.
     ///
+    /// That choice was for a payload with 5h windows. A weekly-only payload has at most two windows, so a dated 0%
+    /// window can be the only one, and nothing in the payload then tells rolling from just reset. It stays `.unknown`:
+    /// the card shows the percentage and claims neither a clock nor "rolls while idle". (Plan review, 31 Dec 2026. The
+    /// 3p weekly window of 11 Oct 2026 was chained, and read as rolling once its 5h buckets were taken out.)
+    ///
     /// An untouched window has no reset, so it has no start and takes no part. It is already `.idleRolling` and is
     /// returned unchanged, in its place. Since 24 Nov 2026 the untouched 3p buckets carry no reset, so the rule has lost
     /// them as comparators. On Mark's history from 16 Oct to 24 Nov 2026, removing every 0% 3p reset turns 261 of 7,858
@@ -107,12 +117,17 @@ public enum AntigravityQuotaDecoder {
         func start(of resetsAt: Date, _ period: QuotaPeriod) -> Date {
             resetsAt.addingTimeInterval(-windowLength(of: period))
         }
-        let latestUnusedStart = windows
+        let unusedStarts = windows
             .filter { $0.used.used == 0.0 }
             .compactMap { window in window.resetsAt.map { start(of: $0, window.period) } }
-            .max()
+        let latestUnusedStart = unusedStarts.max()
+        let isWeeklyOnly = !windows.contains { $0.period == .session }
+        let hasNothingToCompare = isWeeklyOnly && unusedStarts.count == 1
         return windows.map { window in
             guard let resetsAt = window.resetsAt else { return window }
+            if window.used.used == 0.0 && hasNothingToCompare {
+                return window.with(semantics: .unknown, resetsAt: resetsAt)
+            }
             let isIdleRolling = window.used.used == 0.0 && start(of: resetsAt, window.period) == latestUnusedStart
             return window.with(semantics: isIdleRolling ? .idleRolling : .fixedBoundary, resetsAt: resetsAt)
         }
@@ -239,7 +254,7 @@ public enum AntigravityQuotaDecoder {
         }
 
         // The payload rule in `applyPayloadIdleRule` sets the real value once every bucket is parsed. `.unknown` draws
-        // no reset, so a window the rule missed would show no clock rather than a wrong one.
+        // no reset, so a window the rule cannot settle shows no clock rather than a wrong one.
         let semantics: WindowSemantics = .unknown
 
         return UsageWindow(

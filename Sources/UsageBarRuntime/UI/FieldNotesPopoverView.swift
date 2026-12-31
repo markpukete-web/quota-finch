@@ -259,7 +259,7 @@ public struct SingleProviderPopoverView: View {
                         secondaryPoolsView(provider: provider)
                     }
 
-                    if !provider.resetItems.isEmpty {
+                    if provider.hasDetails {
                         resetTimesDisclosure(provider: provider)
                     }
                 }

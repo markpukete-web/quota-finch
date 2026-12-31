@@ -6,6 +6,12 @@ import UsageBarDomain
 public final class FileUsageSampleLog: UsageSampleLog {
     public let directory: URL
 
+    /// How long day files are kept. Thirteen calendar months, so that a month that has just ended can be set beside the
+    /// whole of the same month a year before. Mark chose it on 1 Jan 2027, in place of 40 days, for longer charts that
+    /// may come later. Until then History reads 30 days, and it opens only the files its span needs. Calendar months,
+    /// not a count of days: 13 months are 393 to 397 days.
+    static let retentionMonths = 13
+
     static let dayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.calendar = Calendar(identifier: .gregorian)
@@ -34,7 +40,7 @@ public final class FileUsageSampleLog: UsageSampleLog {
         let isNewDayFile = try SecureFileStore.appendLine(recordData, to: dayFileURL, in: directory)
 
         // Retention: When an append has just created a new day file, after the record is written,
-        // prune matching regular files older than 40 days.
+        // prune matching regular files older than `retentionMonths`.
         if isNewDayFile {
             pruneRetainedFiles(currentDay: sample.t)
         }
@@ -48,7 +54,7 @@ public final class FileUsageSampleLog: UsageSampleLog {
             var utcCalendar = Calendar(identifier: .gregorian)
             utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
             guard let currentDayStart = utcCalendar.date(from: utcCalendar.dateComponents([.year, .month, .day], from: currentDay)),
-                  let cutoffDate = utcCalendar.date(byAdding: .day, value: -40, to: currentDayStart) else {
+                  let cutoffDate = utcCalendar.date(byAdding: .month, value: -Self.retentionMonths, to: currentDayStart) else {
                 return
             }
 

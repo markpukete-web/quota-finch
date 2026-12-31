@@ -398,4 +398,27 @@ final class BuildScriptTests: XCTestCase {
         )
     }
 
+    /// Plan 2026-12-17-ats-loopback-exception.md: the app's plist lets plain http through ATS for 127.0.0.1 and for
+    /// nothing else, and the helper's plist has no ATS key. Parsed, not matched as text, so a malformed plist fails.
+    /// Compared as NSDictionary: a typed cast gives nil, not an inequality, when a sibling key is added.
+    func testAppPlistExemptsOnlyLoopbackFromATS() throws {
+        let script = try scriptText()
+        XCTAssertEqual(script.components(separatedBy: "<key>NSAppTransportSecurity</key>").count - 1, 1,
+                       "the ATS key must be written once, in the app's plist and not the helper's")
+        let app = try XCTUnwrap(script.range(of: #"cat > "$APP/Contents/Info.plist" <<PLIST"#))
+        let appEnd = try XCTUnwrap(script.range(of: "\nPLIST\n", range: app.upperBound..<script.endIndex))
+        let xml = script[app.upperBound..<appEnd.lowerBound]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "$APP_VERSION", with: "1.0.0")
+            .replacingOccurrences(of: "$APP_BUILD", with: "1")
+        let plist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: Data(xml.utf8), format: nil) as? NSDictionary
+        )
+        let ats = try XCTUnwrap(plist["NSAppTransportSecurity"] as? NSDictionary)
+        XCTAssertEqual(
+            ats,
+            ["NSExceptionDomains": ["127.0.0.1": ["NSExceptionAllowsInsecureHTTPLoads": true]]] as NSDictionary
+        )
+    }
+
 }

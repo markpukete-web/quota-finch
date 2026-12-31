@@ -95,6 +95,7 @@ final class AboutViewTests: XCTestCase {
         XCTAssertEqual(AboutView.signature, "Mark Ma")
         XCTAssertEqual(AboutView.role, "Quota Finch maker")
         XCTAssertEqual(AboutView.repositoryURL.absoluteString, "https://github.com/markpukete-web/quota-finch")
+        XCTAssertEqual(AboutView.portfolioURL.absoluteString, "https://markma.dev")
     }
 
     // MARK: - Task 2: the window
@@ -105,6 +106,16 @@ final class AboutViewTests: XCTestCase {
         defer { controller.close() }
         controller.repositoryButton.performClick(nil)
         XCTAssertEqual(opened, [URL(string: "https://github.com/markpukete-web/quota-finch")!])
+    }
+
+    /// Plan 2026-12-31-about-portfolio-link.md. The title is checked too, because it is the address the button opens.
+    func test_portfolioButtonOpensThePortfolio() throws {
+        var opened: [URL] = []
+        let controller = AboutWindowController(appearance: nil, bundle: try bundle(release)) { opened.append($0) }
+        defer { controller.close() }
+        XCTAssertEqual(controller.portfolioButton.title, "markma.dev")
+        controller.portfolioButton.performClick(nil)
+        XCTAssertEqual(opened, [URL(string: "https://markma.dev")!])
     }
 
     func test_acknowledgementsSheetAttachesAndDoneEndsIt() throws {
@@ -144,6 +155,7 @@ final class AboutViewTests: XCTestCase {
         let parts: [(String, NSView)] = [
             ("content", controller.contentHostingView),
             ("Source on GitHub", controller.repositoryButton),
+            ("markma.dev", controller.portfolioButton),
             ("Acknowledgements", controller.acknowledgementsButton),
         ]
         for (name, view) in parts {

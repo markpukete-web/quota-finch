@@ -136,18 +136,21 @@ final class FileUsageSampleLogTests: XCTestCase {
         XCTAssertEqual(dec24_0.t, t3)
     }
 
-    // Test 10: Retention: a new day file removes a matching regular file 41 days older.
-    // It keeps a matching file 40 days older, a non-matching file, a later-dated file,
-    // and a directory named samples-<old date>.jsonl holding a sentinel file.
-    func testRetentionPrunesMatchingRegularFilesOlderThan40Days() throws {
+    // Test 10: Retention: a new day file removes a matching regular file one day past 13 months. It keeps a matching
+    // file exactly 13 months older, one the old 40-day limit would have removed, a non-matching file, a later-dated
+    // file, and a directory named samples-<old date>.jsonl holding a sentinel file.
+    func testRetentionPrunesMatchingRegularFilesOlderThan13Months() throws {
         let historyDir = tempDir.appendingPathComponent("history")
         try FileManager.default.createDirectory(at: historyDir, withIntermediateDirectories: true)
 
-        let file41DaysOlder = historyDir.appendingPathComponent("samples-2026-08-13.jsonl")
-        try "old41".write(to: file41DaysOlder, atomically: true, encoding: .utf8)
+        let filePast13Months = historyDir.appendingPathComponent("samples-2025-08-22.jsonl")
+        try "past".write(to: filePast13Months, atomically: true, encoding: .utf8)
 
-        let file40DaysOlder = historyDir.appendingPathComponent("samples-2026-08-14.jsonl")
-        try "old40".write(to: file40DaysOlder, atomically: true, encoding: .utf8)
+        let file13MonthsOlder = historyDir.appendingPathComponent("samples-2025-08-23.jsonl")
+        try "13 months".write(to: file13MonthsOlder, atomically: true, encoding: .utf8)
+
+        let file41DaysOlder = historyDir.appendingPathComponent("samples-2026-08-13.jsonl")
+        try "41 days".write(to: file41DaysOlder, atomically: true, encoding: .utf8)
 
         let nonMatchingFile = historyDir.appendingPathComponent("other.txt")
         try "nonmatching".write(to: nonMatchingFile, atomically: true, encoding: .utf8)
@@ -155,8 +158,9 @@ final class FileUsageSampleLogTests: XCTestCase {
         let laterDatedFile = historyDir.appendingPathComponent("samples-2026-09-25.jsonl")
         try "later".write(to: laterDatedFile, atomically: true, encoding: .utf8)
 
-        // Directory named samples-2026-08-10.jsonl holding a sentinel file
-        let oldDir = historyDir.appendingPathComponent("samples-2026-08-10.jsonl")
+        // Directory named samples-2025-08-10.jsonl holding a sentinel file. It is past 13 months, so only its being a
+        // directory saves it.
+        let oldDir = historyDir.appendingPathComponent("samples-2025-08-10.jsonl")
         try FileManager.default.createDirectory(at: oldDir, withIntermediateDirectories: true)
         let sentinelFile = oldDir.appendingPathComponent("sentinel.txt")
         try "sentinel".write(to: sentinelFile, atomically: true, encoding: .utf8)
@@ -165,12 +169,37 @@ final class FileUsageSampleLogTests: XCTestCase {
         let sample = try makeSample(date: Date(timeIntervalSince1970: 1_790_164_800)) // 2026-09-23T12:00:00Z
         try log.append(sample)
 
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file41DaysOlder.path), "41 days older file must be pruned")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: file40DaysOlder.path), "40 days older file must be kept")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: filePast13Months.path), "File past 13 months must be pruned")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file13MonthsOlder.path), "File exactly 13 months older must be kept")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file41DaysOlder.path), "File past the old 40-day limit must be kept")
         XCTAssertTrue(FileManager.default.fileExists(atPath: nonMatchingFile.path), "Non-matching file must be kept")
         XCTAssertTrue(FileManager.default.fileExists(atPath: laterDatedFile.path), "Later dated file must be kept")
         XCTAssertTrue(FileManager.default.fileExists(atPath: oldDir.path), "Directory must never be deleted by retention")
         XCTAssertTrue(FileManager.default.fileExists(atPath: sentinelFile.path), "Sentinel in directory must still exist")
+    }
+
+    /// Why 13 calendar months (plan 2027-01-01-keep-history-13-months.md). On 1 March the whole of the February a year
+    /// before is still there. That is 393 days here, so a fixed count of days would keep too much or too little. On
+    /// 31 March the month 13 back has no 31st, and its last day is kept.
+    func testRetentionKeepsTheWholeOfTheSameMonthAYearBefore() throws {
+        let cases = [
+            (newDay: "2027-03-01", kept: "2026-02-01", pruned: "2026-01-31"),
+            (newDay: "2027-03-31", kept: "2026-02-28", pruned: "2026-02-27"),
+        ]
+        for (newDay, kept, pruned) in cases {
+            let historyDir = tempDir.appendingPathComponent("history-\(newDay)")
+            try FileManager.default.createDirectory(at: historyDir, withIntermediateDirectories: true)
+            let keptFile = historyDir.appendingPathComponent("samples-\(kept).jsonl")
+            let prunedFile = historyDir.appendingPathComponent("samples-\(pruned).jsonl")
+            try "kept".write(to: keptFile, atomically: true, encoding: .utf8)
+            try "pruned".write(to: prunedFile, atomically: true, encoding: .utf8)
+
+            let noon = try XCTUnwrap(ISO8601DateFormatter().date(from: "\(newDay)T12:00:00Z"))
+            try FileUsageSampleLog(directory: historyDir).append(try makeSample(date: noon))
+
+            XCTAssertTrue(FileManager.default.fileExists(atPath: keptFile.path), "\(kept) must be kept on \(newDay)")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: prunedFile.path), "\(pruned) must be pruned on \(newDay)")
+        }
     }
 
     // Test 12: A symlinked root: the append throws, nothing is written through it, and a sentinel in its target is untouched.

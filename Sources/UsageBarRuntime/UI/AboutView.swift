@@ -18,9 +18,11 @@ public struct AboutView: View {
     static let signature = "Mark Ma"
     static let role = "Quota Finch maker"
     static let repositoryURL = URL(string: "https://github.com/markpukete-web/quota-finch")!
+    /// Mark's portfolio. Mark, 23 Dec 2026: "I do want to put markma.dev in so people can come to my portfolio".
+    static let portfolioURL = URL(string: "https://markma.dev")!
 
     /// The public README's "Credit" paragraph (`Tools/release/README.public.md:74-76`), as plain text. The address is
-    /// text, not a link: the window opens no address but the repository.
+    /// text, not a link: the window opens only the repository and Mark's portfolio.
     static let codexBarCredit = "CodexBar (github.com/steipete/CodexBar), by Peter Steinberger, reads these providers "
         + "and many more, with more features. Quota Finch is narrower and stricter. It borrows from CodexBar how "
         + "Antigravity's port is found without a subprocess, and which way each provider's numbers run, remaining or used."
@@ -158,7 +160,7 @@ public struct AcknowledgementsView: View {
     }
 }
 
-/// Keeps the one About window across openings. It owns the two buttons and the Acknowledgements sheet (Codex plan
+/// Keeps the one About window across openings. It owns the three buttons and the Acknowledgements sheet (Codex plan
 /// review P1 and P2). There is no close hook for the sheet. On macOS 26, on 12 Dec 2026, `performClose`, the route of
 /// Command-W in `CommandWClosingWindow`, left About open while the sheet was attached, so a reopened About had no old
 /// sheet. `testAboutWithSheetOpenStaysOpenUntilDone` pins that. The install check covers Command-W and Return pressed
@@ -167,6 +169,8 @@ public struct AcknowledgementsView: View {
 public final class AboutWindowController: NSWindowController {
     let contentHostingView: NSHostingView<AboutView>
     let repositoryButton = NSButton(title: "Source on GitHub", target: nil, action: nil)
+    /// The title is the address it opens, because the spec allows no words in Mark's voice that Mark did not approve.
+    let portfolioButton = NSButton(title: "markma.dev", target: nil, action: nil)
     let acknowledgementsButton = NSButton(title: "Acknowledgements", target: nil, action: nil)
     /// The open sheet's Done button, for tests. Nil while no sheet is open.
     private(set) var doneButton: NSButton?
@@ -185,7 +189,7 @@ public final class AboutWindowController: NSWindowController {
 
         let separator = NSBox()
         separator.boxType = .separator
-        let buttons = NSStackView(views: [repositoryButton, acknowledgementsButton])
+        let buttons = NSStackView(views: [repositoryButton, portfolioButton, acknowledgementsButton])
         buttons.spacing = 12
         let stack = NSStackView(views: [contentHostingView, separator, buttons])
         stack.orientation = .vertical
@@ -213,6 +217,8 @@ public final class AboutWindowController: NSWindowController {
         super.init(window: window)
         repositoryButton.target = self
         repositoryButton.action = #selector(openRepository)
+        portfolioButton.target = self
+        portfolioButton.action = #selector(openPortfolio)
         acknowledgementsButton.target = self
         acknowledgementsButton.action = #selector(showAcknowledgements)
     }
@@ -229,6 +235,10 @@ public final class AboutWindowController: NSWindowController {
 
     @objc func openRepository() {
         open(AboutView.repositoryURL)
+    }
+
+    @objc func openPortfolio() {
+        open(AboutView.portfolioURL)
     }
 
     @objc func showAcknowledgements() {

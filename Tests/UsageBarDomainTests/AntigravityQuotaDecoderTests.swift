@@ -1131,6 +1131,7 @@ final class AntigravityQuotaDecoderTests: XCTestCase {
         XCTAssertEqual(try windowNamed("3p-weekly", in: reading).semantics, .idleRolling)
     }
 
+    // For replies with 5h windows. A lone unused weekly window in a weekly-only reply does keep `.unknown` (T6 below).
     func testDecodedWindowsNeverKeepUnknownSemantics() throws {
         let aPayload = try idleRulePayload(
             gemini5h: IdleRuleBucket(remainingFraction: 1, resetTime: "2026-10-12T03:51:44Z"),
@@ -1275,6 +1276,147 @@ final class AntigravityQuotaDecoderTests: XCTestCase {
         let reading = try AntigravityQuotaDecoder.decode(data)
         XCTAssertEqual(reading.windows.count, 5)
         XCTAssertEqual(reading.pools.map { $0.pool.rawValue }, ["gemini", "3p", "gemini-argon-wtu"])
+    }
+
+    // MARK: - Weekly limits only (plan 2026-12-31-antigravity-weekly-only.md)
+
+    /// A reconstruction, not a capture. The free set is the one a free account sent (plan
+    /// 2026-12-31-antigravity-weekly-only.md). The two-group set is as VladiKogan/UsageAI PR 28 describes a Google AI
+    /// Plus account (5 Nov 2026). It starts from the Argon capture, so the values are real ones from a paid account.
+    /// `keeping` names the bucket ids to leave in. An emptied group is dropped.
+    private func payload(keeping bucketIds: Set<String>) throws -> Data {
+        try argonPayload { groups in
+            groups = groups.compactMap { group in
+                var group = group
+                let kept = (group["buckets"] as! [[String: Any]]).filter { bucketIds.contains($0["bucketId"] as! String) }
+                group["buckets"] = kept
+                return kept.isEmpty ? nil : group
+            }
+        }
+    }
+
+    // T0. The free plan, the set that used to fail.
+    func testDecodesGeminiWeeklyAlone() throws {
+        let reading = try AntigravityQuotaDecoder.decode(payload(keeping: ["gemini-weekly"]))
+        XCTAssertEqual(reading.windows.map(\.id.rawValue), ["antigravity.gemini-weekly"])
+        XCTAssertEqual(reading.pools.map { $0.pool.rawValue }, ["gemini"])
+
+        let gemini = try windowNamed("gemini-weekly", in: reading)
+        XCTAssertEqual(gemini.used.used, (1.0 - 0.9142792) * 100, accuracy: 1e-5)
+        XCTAssertEqual(gemini.resetsAt, try ProviderTimestamp.parse("2026-10-21T02:45:23Z"))
+        XCTAssertEqual(gemini.semantics, .fixedBoundary)
+    }
+
+    // T1.
+    func testDecodesWeeklyLimitForBothGroups() throws {
+        let reading = try AntigravityQuotaDecoder.decode(payload(keeping: ["gemini-weekly", "3p-weekly"]))
+        XCTAssertEqual(Set(reading.windows.map(\.id.rawValue)), ["antigravity.gemini-weekly", "antigravity.3p-weekly"])
+        XCTAssertEqual(reading.pools.map { $0.pool.rawValue }, ["gemini", "3p"])
+
+        let gemini = try windowNamed("gemini-weekly", in: reading)
+        XCTAssertEqual(gemini.period, .weekly)
+        XCTAssertEqual(gemini.used.used, (1.0 - 0.9142792) * 100, accuracy: 1e-5)
+        XCTAssertEqual(gemini.resetsAt, try ProviderTimestamp.parse("2026-10-21T02:45:23Z"))
+        XCTAssertEqual(gemini.semantics, .fixedBoundary)
+    }
+
+    // T2. The free account in steipete/CodexBar issue 3789 showed both limits at 100% with no refresh time.
+    func testDecodesWeeklyOnlyPayloadWithBothLimitsUntouched() throws {
+        let data = try argonPayload { groups in
+            groups.removeLast()
+            for index in groups.indices {
+                var weekly = (groups[index]["buckets"] as! [[String: Any]]).filter { $0["window"] as? String == "weekly" }
+                weekly[0]["remainingFraction"] = 1
+                weekly[0]["resetTime"] = nil
+                groups[index]["buckets"] = weekly
+            }
+        }
+        let reading = try AntigravityQuotaDecoder.decode(data)
+        XCTAssertEqual(reading.windows.count, 2)
+        for window in reading.windows {
+            XCTAssertEqual(window.used.used, 0)
+            XCTAssertNil(window.resetsAt)
+            XCTAssertEqual(window.semantics, .idleRolling)
+        }
+    }
+
+    // T3. The accepted shapes are exact, not "any subset". The five known buckets make 31 non-empty sets. Four are
+    // accepted, and each of the other 27 rejects the whole reading.
+    func testRejectsEveryOtherReducedWindowSet() throws {
+        let bucketIds = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly", "gemini-argon-wtu-weekly"]
+        let accepted: Set<Set<String>> = [
+            ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"],
+            ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly", "gemini-argon-wtu-weekly"],
+            ["gemini-weekly"],
+            ["gemini-weekly", "3p-weekly"],
+        ]
+        let everySet = (1..<(1 << bucketIds.count)).map { mask in
+            Set(bucketIds.indices.filter { mask & (1 << $0) != 0 }.map { bucketIds[$0] })
+        }
+        let rejected = everySet.filter { !accepted.contains($0) }
+        XCTAssertEqual(rejected.count, 27)
+        for set in rejected {
+            XCTAssertThrowsError(try AntigravityQuotaDecoder.decode(payload(keeping: set)), "\(set.sorted())") { error in
+                guard case ReadFailure.invalidPayload(let message) = error else {
+                    return XCTFail("Expected invalidPayload for \(set.sorted()), got \(error)")
+                }
+                XCTAssertTrue(message.contains("expected window sets"), "\(set.sorted()) failed for another reason: \(message)")
+            }
+        }
+    }
+
+    // T4. The card and History read an absent 5h window from this policy.
+    func testDescriptorSaysAnAbsentSessionIsNotAnInactiveOne() {
+        XCTAssertFalse(AntigravityUsageReader.defaultDescriptor.presentation.showsInactiveSessionWhenAbsent)
+    }
+
+    /// The weekly buckets only, each at the fraction and reset given. A nil bucket is left out.
+    private func weeklyOnlyPayload(gemini: IdleRuleBucket, threeP: IdleRuleBucket?) throws -> Data {
+        try argonPayload { groups in
+            groups.removeLast()
+            if threeP == nil { groups.removeLast() }
+            for (index, values) in [gemini, threeP].compactMap({ $0 }).enumerated() {
+                var weekly = (groups[index]["buckets"] as! [[String: Any]]).filter { $0["window"] as? String == "weekly" }
+                weekly[0]["remainingFraction"] = values.remainingFraction
+                weekly[0]["resetTime"] = values.resetTime
+                groups[index]["buckets"] = weekly
+            }
+        }
+    }
+
+    // T6. With no other dated 0% window to compare with, the payload cannot tell rolling from just reset, so the
+    // decoder claims neither. The percentage and the reported reset are kept.
+    func testLoneUnusedWeeklyWindowKeepsUnknownSemantics() throws {
+        let unused = IdleRuleBucket(remainingFraction: 1, resetTime: "2026-10-18T13:50:00Z")
+        let inUse = IdleRuleBucket(remainingFraction: 0.6, resetTime: "2026-10-20T09:00:00Z")
+        let untouched = IdleRuleBucket(remainingFraction: 1, resetTime: nil)
+        for (name, threeP) in [("alone", nil), ("beside a used 3p", inUse), ("beside an untouched 3p", untouched)] as [(String, IdleRuleBucket?)] {
+            let reading = try AntigravityQuotaDecoder.decode(weeklyOnlyPayload(gemini: unused, threeP: threeP))
+            let gemini = try windowNamed("gemini-weekly", in: reading)
+            XCTAssertEqual(gemini.semantics, .unknown, name)
+            XCTAssertEqual(gemini.used.used, 0, name)
+            XCTAssertEqual(gemini.resetsAt, try ProviderTimestamp.parse("2026-10-18T13:50:00Z"), name)
+        }
+        let besideUsed = try AntigravityQuotaDecoder.decode(weeklyOnlyPayload(gemini: unused, threeP: inUse))
+        XCTAssertEqual(try windowNamed("3p-weekly", in: besideUsed).semantics, .fixedBoundary)
+
+        // The other way round: the lone unused window is in the 3p group.
+        let lone3p = try AntigravityQuotaDecoder.decode(weeklyOnlyPayload(gemini: inUse, threeP: unused))
+        XCTAssertEqual(try windowNamed("3p-weekly", in: lone3p).semantics, .unknown)
+        XCTAssertEqual(try windowNamed("gemini-weekly", in: lone3p).semantics, .fixedBoundary)
+    }
+
+    // T6b. Two dated 0% weekly windows can be compared, so the payload rule still settles both.
+    func testTwoUnusedWeeklyWindowsStillFollowThePayloadRule() throws {
+        let later = IdleRuleBucket(remainingFraction: 1, resetTime: "2026-10-18T22:51:44Z")
+        let earlier = IdleRuleBucket(remainingFraction: 1, resetTime: "2026-10-18T13:50:00Z")
+
+        let equal = try AntigravityQuotaDecoder.decode(weeklyOnlyPayload(gemini: later, threeP: later))
+        XCTAssertEqual(equal.windows.map(\.semantics), [.idleRolling, .idleRolling])
+
+        let chained = try AntigravityQuotaDecoder.decode(weeklyOnlyPayload(gemini: later, threeP: earlier))
+        XCTAssertEqual(try windowNamed("gemini-weekly", in: chained).semantics, .idleRolling)
+        XCTAssertEqual(try windowNamed("3p-weekly", in: chained).semantics, .fixedBoundary)
     }
 
     // MARK: - Untouched windows (plan 2026-11-25-antigravity-untouched-window.md)

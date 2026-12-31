@@ -98,6 +98,10 @@ Codex's session logs are zstd-compressed. The Tokens view decodes them with the 
 [facebook/zstd](https://github.com/facebook/zstd), vendored in [`Sources/CZstd/`](Sources/CZstd/) with its
 [licence](Sources/CZstd/LICENSE).
 
+## More of my work
+
+[markma.dev](https://markma.dev)
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).

@@ -79,6 +79,9 @@ final class RenderProbeTests: XCTestCase {
             "popover_antigravity_all_unused",
             "popover_antigravity_untouched_3p",
             "popover_antigravity_untouched_3p_details",
+            "popover_antigravity_free", "popover_antigravity_free_details",
+            "popover_antigravity_free_untouched", "popover_antigravity_free_untouched_details",
+            "popover_antigravity_free_unknown_reset", "popover_antigravity_both_weekly",
             "popover_codex_unused_session", "popover_codex_unused_session_details", "popover_pace_tick_ends",
             "popover_pace_tick_over_warning_fills",
             "popover_showcase_high_contrast_light", "popover_showcase_high_contrast_dark",
@@ -121,7 +124,7 @@ final class RenderProbeTests: XCTestCase {
         let settingsFiles = settingsBaseNames.flatMap { ["\($0)-dark.png", "\($0)-light.png"] }
         let expectedFiles = iconFiles + aboutFiles + popoverFiles + settingsFiles
 
-        XCTAssertEqual(expectedFiles.count, 222)
+        XCTAssertEqual(expectedFiles.count, 234)
         for file in expectedFiles {
             let fileURL = tempDir.appendingPathComponent(file)
             XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path), "Expected \(file) to exist")
@@ -133,6 +136,13 @@ final class RenderProbeTests: XCTestCase {
             let image = NSImage(contentsOf: fileURL)
             XCTAssertNotNil(image, "\(file) must be a valid PNG image")
         }
+        // Six scenarios from one helper. Two alike means one was registered with the wrong shape, or its Details did
+        // not open. The untouched pair also proves the view shows Details on a card with no reset rows.
+        let weeklyOnlyNames = ["free", "free_details", "free_untouched", "free_untouched_details", "free_unknown_reset", "both_weekly"]
+        let weeklyOnlyImages = try weeklyOnlyNames.map {
+            try Data(contentsOf: tempDir.appendingPathComponent("popover_antigravity_\($0)-light.png"))
+        }
+        XCTAssertEqual(Set(weeklyOnlyImages).count, weeklyOnlyNames.count, "each weekly-only render must differ")
         let removed = ["app_icon.png"] + ["16x16", "32x32", "128x128", "256x256", "512x512"].flatMap { ["icon_\($0).png", "icon_\($0)@2x.png"] }
         XCTAssertEqual(removed.count, 11)
         for file in removed {
@@ -462,6 +472,67 @@ final class RenderProbeTests: XCTestCase {
                            "No usage reported; window rolls while idle")
             XCTAssertNil(CoordinatorStatusItem.formatResetClock(window: window, now: now))
         }
+    }
+
+    // T5 (plan 2026-12-31-antigravity-weekly-only.md). A plan with no 5h limit must not read as "No active session".
+    @MainActor
+    func testWeeklyOnlyProbeScenariosReportNoSessionLimit() throws {
+        try assertWeeklyOnlyCard(includes3p: false, secondaryNames: [], secondaryWindows: [])
+        try assertWeeklyOnlyCard(includes3p: true, secondaryNames: ["Claude / GPT models"], secondaryWindows: ["antigravity.3p-weekly"])
+    }
+
+    @MainActor
+    private func assertWeeklyOnlyCard(includes3p: Bool, secondaryNames: [String], secondaryWindows: [String]) throws {
+        let now = Date(timeIntervalSince1970: RenderProbe.fixedTimestamp)
+        let (_, statusItem) = RenderProbe.makeAntigravityWeeklyOnlyPopover(now: now, includes3p: includes3p, expandsDetails: true)
+
+        let provider = try XCTUnwrap(statusItem.popoverProviders().first)
+        XCTAssertEqual(provider.provider, .antigravity)
+        XCTAssertNil(provider.statusBlock, "a weekly-only reading is a live reading, not a failure")
+
+        let slots = CoordinatorStatusItem.coreSlots(rows: provider.coreWindows, sessionReported: provider.coreSessionReported)
+        XCTAssertEqual(slots.session, .notReported)
+        guard case .row(.active(let week)) = slots.week else {
+            return XCTFail("Expected the Gemini weekly row, got \(slots.week)")
+        }
+        XCTAssertEqual(week.id.rawValue, "antigravity.gemini-weekly")
+        XCTAssertEqual(week.used.used, 35, accuracy: 1e-9)
+        XCTAssertEqual(slots.rest, [])
+        XCTAssertTrue(statusItem.isResetTimesExpanded(provider: .antigravity))
+        for pool in provider.secondaryPools {
+            XCTAssertTrue(statusItem.isPoolExpanded(provider: .antigravity, pool: pool.pool), pool.displayName)
+        }
+
+        XCTAssertEqual(provider.secondaryPools.map(\.displayName), secondaryNames)
+        XCTAssertEqual(provider.secondaryPools.flatMap(\.windows).map(\.id.rawValue), secondaryWindows)
+    }
+
+    // T8. No window has a reset here, and Details still holds the source and why the session is missing.
+    @MainActor
+    func testUntouchedWeeklyOnlyCardKeepsItsDetails() throws {
+        let now = Date(timeIntervalSince1970: RenderProbe.fixedTimestamp)
+        for includes3p in [false, true] {
+            let (_, statusItem) = RenderProbe.makeAntigravityWeeklyOnlyPopover(
+                now: now, includes3p: includes3p, expandsDetails: true, gemini: .untouched)
+            let provider = try XCTUnwrap(statusItem.popoverProviders().first)
+            XCTAssertNil(provider.statusBlock)
+            XCTAssertEqual(provider.resetItems, [], "the case under test is a card with no reset rows")
+            XCTAssertTrue(provider.hasDetails)
+            XCTAssertEqual(provider.sourceDisplayName, "Antigravity Language Server")
+        }
+    }
+
+    // T9. A lone unused weekly window with a reset: the card must not claim that it rolls, nor give a clock.
+    @MainActor
+    func testLoneUnusedWeeklyCardClaimsNoReset() throws {
+        let now = Date(timeIntervalSince1970: RenderProbe.fixedTimestamp)
+        let (_, statusItem) = RenderProbe.makeAntigravityWeeklyOnlyPopover(
+            now: now, includes3p: false, expandsDetails: true, gemini: .unusedWithReset)
+        let provider = try XCTUnwrap(statusItem.popoverProviders().first)
+        let week = try XCTUnwrap(provider.eligibleWindows.first)
+        XCTAssertEqual(week.used.used, 0)
+        XCTAssertNil(CoordinatorStatusItem.resetLine(window: week, now: now))
+        XCTAssertEqual(provider.resetItems.map(\.exactDateString), ["Unknown reset"])
     }
 
     @MainActor

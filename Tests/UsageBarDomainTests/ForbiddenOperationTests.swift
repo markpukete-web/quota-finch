@@ -63,8 +63,9 @@ final class ForbiddenOperationTests: XCTestCase {
         "Sources/UsageBarRuntime/UI/LimitNotifications.swift": [
             #"\bNSWorkspace\b(?!\s*\.\s*(?:shared\s*\.\s*notificationCenter|didWakeNotification|willSleepNotification)\b)"#,
         ],
-        // The About window's "Source on GitHub" button (plan 2026-12-12-about-window.md, Task 2). The allowance covers
-        // every NSWorkspace match in the file, so testAboutViewContainsExactlyOneWorkspaceOpen holds it to the one.
+        // The About window's link buttons, "Source on GitHub" and "markma.dev", which share one browser open (plans
+        // 2026-12-12-about-window.md, Task 2, and 2026-12-31-about-portfolio-link.md). The allowance covers every
+        // NSWorkspace match in the file, so testAboutViewContainsExactlyOneWorkspaceOpen holds it to the one.
         "Sources/UsageBarRuntime/UI/AboutView.swift": [
             #"\bNSWorkspace\b(?!\s*\.\s*(?:shared\s*\.\s*notificationCenter|didWakeNotification|willSleepNotification)\b)"#,
         ],
@@ -251,7 +252,7 @@ final class ForbiddenOperationTests: XCTestCase {
     }
 
     /// Plan 2026-12-12-about-window.md (Codex plan review P3). The allowance for `AboutView.swift` exempts every
-    /// `NSWorkspace` match in that file, so this test holds the file to one: the repository button's browser open. The
+    /// `NSWorkspace` match in that file, so this test holds the file to one: the link buttons' shared browser open. The
     /// whole helper is matched, braces included, because a check of the line alone passed with the call wrapped in a
     /// loop or moved out of the helper (Codex stage review S2, 12 Dec 2026).
     func testAboutViewContainsExactlyOneWorkspaceOpen() throws {

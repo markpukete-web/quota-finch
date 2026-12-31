@@ -3590,6 +3590,10 @@ public struct PopoverProviderViewModel: Equatable, Sendable {
         self.purchasedCreditText = purchasedCreditText
     }
 
+    /// Details holds the source, the session note and the idle rows as well as reset times. It used to need a reset row,
+    /// so a reading with every window untouched lost all of it (plan review, 31 Dec 2026).
+    public var hasDetails: Bool { !eligibleWindows.isEmpty }
+
     /// What the account holds beside its quota windows, one labelled row each, under the bars. They were one joined
     /// line until Mark questioned the grouping on 15 Oct 2026 (scratch/card-extras-2026-10-15/RESEARCH.md). Order: what
     /// refills a limit first, then money that expires, then money that does not. The labels are Settings' own.
